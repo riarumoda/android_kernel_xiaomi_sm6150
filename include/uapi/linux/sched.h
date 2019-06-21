@@ -132,5 +132,4 @@ struct clone_args {
 			 SCHED_FLAG_KEEP_ALL		| \
 			 SCHED_FLAG_UTIL_CLAMP)
 
-
 #endif /* _UAPI_LINUX_SCHED_H */
