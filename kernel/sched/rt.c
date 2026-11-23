@@ -1783,9 +1783,11 @@ static int rt_energy_aware_wake_cpu(struct task_struct *task)
 	unsigned long util, best_cpu_util = ULONG_MAX;
 	unsigned long best_cpu_util_cum = ULONG_MAX;
 	unsigned long util_cum;
-	unsigned long tutil = task_util(task);
+	unsigned long raw_tutil = task_util(task);
+	unsigned long tutil = raw_tutil;
 	int best_cpu_idle_idx = INT_MAX;
 	int cpu_idle_idx = -1, start_cpu;
+	unsigned long max_cap = 0;
 	bool boost_on_big = sched_boost() == FULL_THROTTLE_BOOST ?
 				  (sched_boost_policy() == SCHED_BOOST_ON_BIG) :
 				  false;
@@ -1793,6 +1795,7 @@ static int rt_energy_aware_wake_cpu(struct task_struct *task)
 	rcu_read_lock();
 
 	start_cpu = cpu_rq(smp_processor_id())->rd->min_cap_orig_cpu;
+	max_cap = cpu_rq(smp_processor_id())->rd->max_cpu_capacity.val;
 	if (start_cpu < 0)
 		goto unlock;
 
@@ -1823,7 +1826,8 @@ retry:
 
 			util = cpu_util(cpu);
 
-			if (__cpu_overutilized(cpu, tutil))
+			/* Use raw task util on max-cap CPUs so high ADPF uclamp_min does not banish SF to LITTLE */
+			if (__cpu_overutilized(cpu, capacity_orig >= max_cap ? raw_tutil : tutil))
 				continue;
 
 			/* Find the least loaded CPU */

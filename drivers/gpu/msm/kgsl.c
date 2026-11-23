@@ -5315,6 +5315,7 @@ static int __init kgsl_core_init(void)
 		goto err;
 	}
 
+	kgsl_driver.worker_thread->flags |= PF_PERF_CRITICAL;
 	sched_setscheduler(kgsl_driver.worker_thread, SCHED_FIFO, &param);
 
 	kgsl_events_init();
