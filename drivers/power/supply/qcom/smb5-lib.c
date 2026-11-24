@@ -5880,6 +5880,13 @@ int smblib_set_prop_type_recheck(struct smb_charger *chg,
 	if (val->intval == 0) {
 		cancel_delayed_work_sync(&chg->charger_type_recheck);
 		chg->recheck_charger = false;
+		if (!chg->usb_data_configured) {
+			chg->usb_data_configured = true;
+			if (chg->usb_psy)
+				power_supply_changed(chg->usb_psy);
+			if (chg->usb_port_psy)
+				power_supply_changed(chg->usb_port_psy);
+		}
 	}
 	return 0;
 }
@@ -7111,6 +7118,7 @@ void smblib_usb_plugin_hard_reset_locked(struct smb_charger *chg)
 		cancel_delayed_work_sync(&chg->charger_type_recheck);
 		chg->hvdcp_recheck_status = false;
 		chg->recheck_charger = false;
+		chg->usb_data_configured = false;
 		chg->precheck_charger_type = POWER_SUPPLY_TYPE_UNKNOWN;
 		if (chg->cc_un_compliant_detected) {
 			/* disable apsd if cc_un_compliant detected after plug out */
@@ -7254,6 +7262,7 @@ void smblib_usb_plugin_locked(struct smb_charger *chg)
 
 		chg->hvdcp_recheck_status = false;
 		chg->recheck_charger = false;
+		chg->usb_data_configured = false;
 		chg->precheck_charger_type = POWER_SUPPLY_TYPE_UNKNOWN;
 
 		/* clear chg_awake wakeup source when charger is absent */
@@ -8346,6 +8355,7 @@ static void typec_src_removal(struct smb_charger *chg)
 	chg->qc2_unsupported = false;
 	chg->cc_un_compliant_detected = false;
 	chg->recheck_charger = false;
+	chg->usb_data_configured = false;
 
 	chg->slowly_charging = false;
 	chg->pps_thermal_level = -EINVAL;

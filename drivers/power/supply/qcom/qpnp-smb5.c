@@ -1196,6 +1196,23 @@ static enum power_supply_property smb5_usb_props[] = {
 	POWER_SUPPLY_PROP_APDO_MAX,
 };
 
+/*
+ * Classify USB SDP, USB CDP (1.5A host ports), and any USB-C / USB-PD host
+ * that has enumerated USB data as pc_port (POWER_SUPPLY_TYPE_USB) so Android
+ * BatteryService reports BATTERY_PLUGGED_USB (PlugType=2) and ColorOS SystemUI
+ * UsbService posts the file-transfer selection notification.
+ */
+static bool smb5_is_usb_pc_port(const struct smb_charger *chg)
+{
+	if (chg->real_charger_type == POWER_SUPPLY_TYPE_USB ||
+	    chg->real_charger_type == POWER_SUPPLY_TYPE_USB_CDP)
+		return true;
+	if (chg->usb_data_configured &&
+	    chg->real_charger_type != POWER_SUPPLY_TYPE_UNKNOWN)
+		return true;
+	return false;
+}
+
 static int smb5_usb_get_prop(struct power_supply *psy,
 		enum power_supply_property psp,
 		union power_supply_propval *val)
@@ -1215,9 +1232,7 @@ static int smb5_usb_get_prop(struct power_supply *psy,
 		if (!val->intval)
 			break;
 
-		if (((chg->typec_mode == POWER_SUPPLY_TYPEC_SOURCE_DEFAULT) ||
-		   (chg->connector_type == POWER_SUPPLY_CONNECTOR_MICRO_USB))
-			&& (chg->real_charger_type == POWER_SUPPLY_TYPE_USB))
+		if (smb5_is_usb_pc_port(chg))
 			val->intval = 0;
 		else
 			val->intval = 1;
@@ -1651,9 +1666,7 @@ static int smb5_usb_port_get_prop(struct power_supply *psy,
 		if (!val->intval)
 			break;
 
-		if (((chg->typec_mode == POWER_SUPPLY_TYPEC_SOURCE_DEFAULT) ||
-		   (chg->connector_type == POWER_SUPPLY_CONNECTOR_MICRO_USB))
-			&& (chg->real_charger_type == POWER_SUPPLY_TYPE_USB))
+		if (smb5_is_usb_pc_port(chg))
 			val->intval = 1;
 		else
 			val->intval = 0;

@@ -827,6 +827,7 @@ struct smb_charger {
 	/* charger type recheck */
 	int			recheck_charger;
 	int			precheck_charger_type;
+	bool			usb_data_configured;
 
 	/* workarounds */
 	bool			cc_un_compliant_detected;
