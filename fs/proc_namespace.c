@@ -12,11 +12,30 @@
 #include <linux/security.h>
 #include <linux/fs_struct.h>
 #include <linux/sched/task.h>
+#include <linux/cred.h>
 
 #include "proc/internal.h" /* only for get_proc_task() in ->open() */
 
 #include "pnode.h"
 #include "internal.h"
+
+static bool cos_is_hidden_rom_bind_mount(struct vfsmount *mnt)
+{
+	const char *name;
+	struct super_block *sb = mnt->mnt_sb;
+
+	if (current_uid().val < 10000)
+		return false;
+	if (!mnt->mnt_root || !sb || mnt->mnt_root == sb->s_root)
+		return false;
+	name = mnt->mnt_root->d_name.name;
+	if (!name)
+		return false;
+	return !strncmp(name, "mystock_", 8) ||
+	       !strncmp(name, "myregion_", 9) ||
+	       !strcmp(name, "multimedia_dolby_dax_default.xml") ||
+	       !strcmp(name, "otacerts.zip");
+}
 
 static unsigned mounts_poll(struct file *file, poll_table *wait)
 {
@@ -102,6 +121,8 @@ static int show_vfsmnt(struct seq_file *m, struct vfsmount *mnt)
 	struct super_block *sb = mnt_path.dentry->d_sb;
 	int err;
 
+	if (cos_is_hidden_rom_bind_mount(mnt))
+		return 0;
 	if (sb->s_op->show_devname) {
 		err = sb->s_op->show_devname(m, mnt_path.dentry);
 		if (err)
@@ -138,6 +159,8 @@ static int show_mountinfo(struct seq_file *m, struct vfsmount *mnt)
 	struct path mnt_path = { .dentry = mnt->mnt_root, .mnt = mnt };
 	int err;
 
+	if (cos_is_hidden_rom_bind_mount(mnt))
+		return 0;
 	seq_printf(m, "%i %i %u:%u ", r->mnt_id, r->mnt_parent->mnt_id,
 		   MAJOR(sb->s_dev), MINOR(sb->s_dev));
 	if (sb->s_op->show_path) {
@@ -202,6 +225,8 @@ static int show_vfsstat(struct seq_file *m, struct vfsmount *mnt)
 	struct super_block *sb = mnt_path.dentry->d_sb;
 	int err;
 
+	if (cos_is_hidden_rom_bind_mount(mnt))
+		return 0;
 	/* device */
 	if (sb->s_op->show_devname) {
 		seq_puts(m, "device ");
