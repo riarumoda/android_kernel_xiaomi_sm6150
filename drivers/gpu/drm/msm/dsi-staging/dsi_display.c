@@ -5388,11 +5388,28 @@ static ssize_t sysfs_doze_status_write(struct device *dev,
 		return rc;
 
 	panel = display->panel;
-	rc = dsi_panel_set_doze_status(panel, status);
-	if (rc)
-		return rc;
+	mutex_lock(&display->display_lock);
+	if (!dsi_panel_initialized(panel))
+		goto doze_status_unlock;
 
-	return count;
+	rc = dsi_display_clk_ctrl(display->dsi_clk_handle,
+			DSI_CORE_CLK, DSI_CLK_ON);
+	if (rc) {
+		pr_err("[%s] failed to enable DSI core clocks, rc=%d\n",
+		       display->name, rc);
+		goto doze_status_unlock;
+	}
+
+	rc = dsi_panel_set_doze_status(panel, status);
+
+	if (dsi_display_clk_ctrl(display->dsi_clk_handle,
+			DSI_CORE_CLK, DSI_CLK_OFF))
+		pr_err("[%s] failed to disable DSI core clocks\n",
+		       display->name);
+
+doze_status_unlock:
+	mutex_unlock(&display->display_lock);
+	return rc ? rc : count;
 }
 
 static ssize_t sysfs_doze_mode_read(struct device *dev,
@@ -5433,11 +5450,31 @@ static ssize_t sysfs_doze_mode_write(struct device *dev,
 		return -EINVAL;
 
 	panel = display->panel;
-	rc = dsi_panel_set_doze_mode(panel, (enum dsi_doze_mode_type)mode);
-	if (rc)
-		return rc;
+	mutex_lock(&display->display_lock);
+	if (!dsi_panel_initialized(panel)) {
+		rc = dsi_panel_set_doze_mode(panel,
+				(enum dsi_doze_mode_type)mode);
+		goto doze_mode_unlock;
+	}
 
-	return count;
+	rc = dsi_display_clk_ctrl(display->dsi_clk_handle,
+			DSI_CORE_CLK, DSI_CLK_ON);
+	if (rc) {
+		pr_err("[%s] failed to enable DSI core clocks, rc=%d\n",
+		       display->name, rc);
+		goto doze_mode_unlock;
+	}
+
+	rc = dsi_panel_set_doze_mode(panel, (enum dsi_doze_mode_type)mode);
+
+	if (dsi_display_clk_ctrl(display->dsi_clk_handle,
+			DSI_CORE_CLK, DSI_CLK_OFF))
+		pr_err("[%s] failed to disable DSI core clocks\n",
+		       display->name);
+
+doze_mode_unlock:
+	mutex_unlock(&display->display_lock);
+	return rc ? rc : count;
 }
 
 static ssize_t sysfs_fod_ui_read(struct device *dev,
