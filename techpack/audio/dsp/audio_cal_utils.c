@@ -861,9 +861,13 @@ int cal_utils_alloc_cal(size_t data_size, void *data,
 		ret = unmap_memory(cal_type, cal_block);
 		if (ret < 0)
 			goto err;
-		ret = realloc_memory(cal_block);
-		if (ret < 0)
-			goto err;
+		cal_block->map_data.ion_map_handle =
+			alloc_data->cal_data.mem_handle;
+		if (alloc_data->cal_data.mem_handle > 0) {
+			ret = realloc_memory(cal_block);
+			if (ret < 0)
+				goto err;
+		}
 	} else {
 		cal_block = create_cal_block(cal_type,
 			(struct audio_cal_type_basic *)alloc_data,
