@@ -6211,9 +6211,6 @@ tracing_mark_write(struct file *filp, const char __user *ubuf,
 	entry->ip = _THIS_IP_;
 	__buffer_unlock_commit(buffer, event);
 
-	if (written > 0)
-		*fpos += written;
-
 	return written;
 }
 
@@ -6274,9 +6271,6 @@ tracing_mark_raw_write(struct file *filp, const char __user *ubuf,
 		written = cnt;
 
 	__buffer_unlock_commit(buffer, event);
-
-	if (written > 0)
-		*fpos += written;
 
 	return written;
 }
@@ -6606,14 +6600,14 @@ static const struct file_operations tracing_free_buffer_fops = {
 static const struct file_operations tracing_mark_fops = {
 	.open		= tracing_open_generic_tr,
 	.write		= tracing_mark_write,
-	.llseek		= generic_file_llseek,
+	.llseek		= no_llseek,
 	.release	= tracing_release_generic_tr,
 };
 
 static const struct file_operations tracing_mark_raw_fops = {
 	.open		= tracing_open_generic_tr,
 	.write		= tracing_mark_raw_write,
-	.llseek		= generic_file_llseek,
+	.llseek		= no_llseek,
 	.release	= tracing_release_generic_tr,
 };
 
