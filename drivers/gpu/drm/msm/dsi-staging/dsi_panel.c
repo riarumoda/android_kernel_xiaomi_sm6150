@@ -806,6 +806,139 @@ error:
 	return rc;
 }
 
+u32 dsi_panel_get_backlight(struct dsi_panel *panel)
+{
+	u32 bl_level;
+
+	if (panel->doze_enabled && panel->doze_mode == DSI_DOZE_HBM)
+		bl_level = panel->doze_hbm_brightness;
+	else if (panel->doze_enabled && panel->doze_mode == DSI_DOZE_LPM)
+		bl_level = panel->doze_lbm_brightness;
+	else
+		bl_level = panel->last_bl_lvl ? panel->last_bl_lvl :
+				panel->bl_config.bl_level;
+
+	return bl_level;
+}
+
+static u32 interpolate(u32 x, u32 xa, u32 xb, u32 ya, u32 yb)
+{
+	return ya - (ya - yb) * (x - xa) / (xb - xa);
+}
+
+u32 dsi_panel_get_fod_dim_alpha(struct dsi_panel *panel)
+{
+	u32 brightness;
+	int i;
+
+	if (panel->hbm_mode)
+		return 0;
+
+	if (!panel->fod_dim_lut)
+		return 0;
+
+	brightness = dsi_panel_get_backlight(panel);
+
+	for (i = 0; i < panel->fod_dim_lut_count; i++)
+		if (panel->fod_dim_lut[i].brightness >= brightness)
+			break;
+
+	if (i == 0)
+		return panel->fod_dim_lut[i].alpha;
+
+	if (i == panel->fod_dim_lut_count)
+		return panel->fod_dim_lut[i - 1].alpha;
+
+	return interpolate(brightness,
+			panel->fod_dim_lut[i - 1].brightness,
+			panel->fod_dim_lut[i].brightness,
+			panel->fod_dim_lut[i - 1].alpha,
+			panel->fod_dim_lut[i].alpha);
+}
+
+static int __dsi_panel_update_doze(struct dsi_panel *panel)
+{
+	int rc = 0;
+
+	if (!dsi_panel_initialized(panel))
+		return 0;
+
+	if (panel->doze_enabled && panel->doze_mode == DSI_DOZE_HBM) {
+		rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_DOZE_HBM);
+		if (rc)
+			pr_err("[%s] failed to send DSI_CMD_SET_DOZE_HBM cmd, rc=%d\n",
+					panel->name, rc);
+	} else if (panel->doze_enabled && panel->doze_mode == DSI_DOZE_LPM) {
+		rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_DOZE_LBM);
+		if (rc)
+			pr_err("[%s] failed to send DSI_CMD_SET_DOZE_LBM cmd, rc=%d\n",
+					panel->name, rc);
+	} else {
+		rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_NOLP);
+		if (rc)
+			pr_err("[%s] failed to send DSI_CMD_SET_NOLP cmd, rc=%d\n",
+					panel->name, rc);
+	}
+
+	return rc;
+}
+
+int dsi_panel_update_doze(struct dsi_panel *panel)
+{
+	int rc;
+
+	if (!panel)
+		return -EINVAL;
+
+	mutex_lock(&panel->panel_lock);
+	rc = __dsi_panel_update_doze(panel);
+	mutex_unlock(&panel->panel_lock);
+
+	return rc;
+}
+
+int dsi_panel_set_doze_status(struct dsi_panel *panel, bool status)
+{
+	int rc = 0;
+
+	if (!panel)
+		return -EINVAL;
+
+	mutex_lock(&panel->panel_lock);
+
+	if (panel->doze_enabled == status)
+		goto exit;
+
+	panel->doze_enabled = status;
+	rc = __dsi_panel_update_doze(panel);
+
+exit:
+	mutex_unlock(&panel->panel_lock);
+	return rc;
+}
+
+int dsi_panel_set_doze_mode(struct dsi_panel *panel,
+		enum dsi_doze_mode_type mode)
+{
+	int rc = 0;
+
+	if (!panel)
+		return -EINVAL;
+
+	mutex_lock(&panel->panel_lock);
+
+	if (panel->doze_mode == mode)
+		goto exit;
+
+	panel->doze_mode = mode;
+	if (panel->doze_enabled)
+		rc = __dsi_panel_update_doze(panel);
+
+exit:
+	mutex_unlock(&panel->panel_lock);
+	return rc;
+}
+
 int dsi_panel_set_doze_backlight(struct dsi_display *display)
 {
 	int rc = 0;
@@ -2702,6 +2835,68 @@ error:
 	return rc;
 }
 
+static int dsi_panel_parse_fod_dim_lut(struct dsi_panel *panel,
+		struct dsi_parser_utils *utils)
+{
+	struct brightness_alpha_pair *lut;
+	u32 *array;
+	int count;
+	int len;
+	int rc = 0;
+	int i;
+
+	len = utils->count_u32_elems(utils->data, "qcom,disp-fod-dim-lut");
+	if (len <= 0)
+		return 0;
+
+	if (len % BRIGHTNESS_ALPHA_PAIR_LEN) {
+		pr_err("[%s] invalid number of elements, len=%d\n",
+				panel->name, len);
+		rc = -EINVAL;
+		goto count_fail;
+	}
+
+	array = kcalloc(len, sizeof(u32), GFP_KERNEL);
+	if (!array) {
+		rc = -ENOMEM;
+		goto alloc_array_fail;
+	}
+
+	rc = utils->read_u32_array(utils->data,
+			"qcom,disp-fod-dim-lut", array, len);
+	if (rc) {
+		pr_err("[%s] failed to read fod dim lut, rc=%d\n",
+				panel->name, rc);
+		goto read_fail;
+	}
+
+	count = len / BRIGHTNESS_ALPHA_PAIR_LEN;
+	lut = kcalloc(count, sizeof(*lut), GFP_KERNEL);
+	if (!lut) {
+		rc = -ENOMEM;
+		goto alloc_lut_fail;
+	}
+
+	for (i = 0; i < count; i++) {
+		lut[i].brightness = array[i * BRIGHTNESS_ALPHA_PAIR_LEN];
+		lut[i].alpha = array[i * BRIGHTNESS_ALPHA_PAIR_LEN + 1];
+	}
+
+	panel->fod_dim_lut = lut;
+	panel->fod_dim_lut_count = count;
+
+alloc_lut_fail:
+read_fail:
+	kfree(array);
+alloc_array_fail:
+count_fail:
+	if (rc) {
+		panel->fod_dim_lut = NULL;
+		panel->fod_dim_lut_count = 0;
+	}
+	return rc;
+}
+
 static int dsi_panel_parse_bl_config(struct dsi_panel *panel)
 {
 	int rc = 0;
@@ -2796,6 +2991,21 @@ static int dsi_panel_parse_bl_config(struct dsi_panel *panel)
 	} else {
 		panel->bl_config.brightness_default_level = val;
 	}
+
+	rc = utils->read_u32(utils->data,
+			"qcom,disp-doze-lpm-backlight", &val);
+	if (!rc)
+		panel->doze_lbm_brightness = val;
+
+	rc = utils->read_u32(utils->data,
+			"qcom,disp-doze-hbm-backlight", &val);
+	if (!rc)
+		panel->doze_hbm_brightness = val;
+
+	rc = dsi_panel_parse_fod_dim_lut(panel, utils);
+	if (rc)
+		pr_err("[%s] failed to parse fod dim lut\n", panel->name);
+
 	panel->bl_config.bl_remap_flag = utils->read_bool(utils->data,
 								"qcom,mdss-brightness-remap");
 
@@ -4188,6 +4398,9 @@ struct dsi_panel *dsi_panel_get(struct device *parent,
 
 	panel->power_mode = SDE_MODE_DPMS_OFF;
 
+	panel->doze_mode = DSI_DOZE_LPM;
+	panel->doze_enabled = false;
+
 	rc = dsi_panel_parse_mi_config(panel, of_node);
 	if (rc)
 		pr_err("failed to parse mi config, rc=%d\n", rc);
@@ -4199,6 +4412,7 @@ struct dsi_panel *dsi_panel_get(struct device *parent,
 
 	return panel;
 error:
+	kfree(panel->fod_dim_lut);
 	kfree(panel);
 	return ERR_PTR(rc);
 }
@@ -4263,6 +4477,7 @@ void dsi_panel_put(struct dsi_panel *panel)
 	/* free resources allocated for ESD check */
 	dsi_panel_esd_config_deinit(&panel->esd_config);
 
+	kfree(panel->fod_dim_lut);
 	kfree(panel);
 }
 
@@ -6424,6 +6639,7 @@ int dsi_panel_disable(struct dsi_panel *panel)
 	panel->hbm_enabled = false;
 	panel->fod_dimlayer_hbm_enabled = false;
 	panel->in_aod = false;
+	panel->doze_enabled = false;
 	panel->backlight_pulse_flag = false;
 	panel->backlight_demura_level = 0;
 	panel->fod_backlight_flag = false;

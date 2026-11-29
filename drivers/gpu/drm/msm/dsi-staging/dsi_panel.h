@@ -65,6 +65,17 @@ enum bl_update_flag {
 	BL_UPDATE_NONE,
 };
 
+enum dsi_doze_mode_type {
+	DSI_DOZE_LPM = 0,
+	DSI_DOZE_HBM,
+};
+
+#define BRIGHTNESS_ALPHA_PAIR_LEN 2
+struct brightness_alpha_pair {
+	u32 brightness;
+	u32 alpha;
+};
+
 enum {
 	MODE_GPIO_NOT_VALID = 0,
 	MODE_SEL_DUAL_PORT,
@@ -295,6 +306,10 @@ struct dsi_panel {
 	bool fod_skip_flag; /* optimize to skip nolp command */
 	bool in_aod; /* set  DISPPARAM_DOZE_BRIGHTNESS_HBM/LBM only in AOD */
 	int doze_brightness;
+	bool doze_enabled;
+	enum dsi_doze_mode_type doze_mode;
+	struct brightness_alpha_pair *fod_dim_lut;
+	u32 fod_dim_lut_count;
 	bool is_tddi_flag;
 	bool panel_dead_flag;
 	bool panel_max_frame_rate;
@@ -373,6 +388,13 @@ int dsi_panel_set_lp1(struct dsi_panel *panel);
 int dsi_panel_set_lp2(struct dsi_panel *panel);
 
 int dsi_panel_set_nolp(struct dsi_panel *panel);
+
+int dsi_panel_update_doze(struct dsi_panel *panel);
+int dsi_panel_set_doze_status(struct dsi_panel *panel, bool status);
+int dsi_panel_set_doze_mode(struct dsi_panel *panel,
+		enum dsi_doze_mode_type mode);
+u32 dsi_panel_get_backlight(struct dsi_panel *panel);
+u32 dsi_panel_get_fod_dim_alpha(struct dsi_panel *panel);
 
 int dsi_panel_prepare(struct dsi_panel *panel);
 

@@ -687,6 +687,7 @@ void sde_crtc_fod_ui_ready(struct dsi_display *display, int type, int value)
 	}
 	pr_info("sde_crtc_fod_ui_ready notify: %d\n", display->panel->fod_ui_ready);
 	sysfs_notify(&display->drm_conn->kdev->kobj, NULL, "fod_ui_ready");
+	dsi_display_set_fod_ui(display, !!(display->panel->fod_ui_ready & 0x02));
 }
 
 int sde_connector_update_hbm(struct sde_connector *c_conn)

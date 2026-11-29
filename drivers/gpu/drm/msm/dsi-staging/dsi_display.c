@@ -5343,6 +5343,114 @@ error:
 	return ret == 0 ? count : ret;
 }
 
+static ssize_t sysfs_doze_status_read(struct device *dev,
+		struct device_attribute *attr, char *buf)
+{
+	struct dsi_display *display = dev_get_drvdata(dev);
+	struct dsi_panel *panel;
+	bool status;
+
+	if (!display || !display->panel)
+		return -EINVAL;
+
+	panel = display->panel;
+
+	mutex_lock(&panel->panel_lock);
+	status = panel->doze_enabled;
+	mutex_unlock(&panel->panel_lock);
+
+	return snprintf(buf, PAGE_SIZE, "%d\n", status);
+}
+
+static ssize_t sysfs_doze_status_write(struct device *dev,
+		struct device_attribute *attr, const char *buf, size_t count)
+{
+	struct dsi_display *display = dev_get_drvdata(dev);
+	struct dsi_panel *panel;
+	bool status;
+	int rc;
+
+	if (!display || !display->panel)
+		return -EINVAL;
+
+	rc = kstrtobool(buf, &status);
+	if (rc)
+		return rc;
+
+	panel = display->panel;
+	rc = dsi_panel_set_doze_status(panel, status);
+	if (rc)
+		return rc;
+
+	return count;
+}
+
+static ssize_t sysfs_doze_mode_read(struct device *dev,
+		struct device_attribute *attr, char *buf)
+{
+	struct dsi_display *display = dev_get_drvdata(dev);
+	struct dsi_panel *panel;
+	enum dsi_doze_mode_type doze_mode;
+
+	if (!display || !display->panel)
+		return -EINVAL;
+
+	panel = display->panel;
+
+	mutex_lock(&panel->panel_lock);
+	doze_mode = panel->doze_mode;
+	mutex_unlock(&panel->panel_lock);
+
+	return snprintf(buf, PAGE_SIZE, "%d\n", doze_mode);
+}
+
+static ssize_t sysfs_doze_mode_write(struct device *dev,
+		struct device_attribute *attr, const char *buf, size_t count)
+{
+	struct dsi_display *display = dev_get_drvdata(dev);
+	struct dsi_panel *panel;
+	int mode;
+	int rc;
+
+	if (!display || !display->panel)
+		return -EINVAL;
+
+	rc = kstrtoint(buf, 10, &mode);
+	if (rc)
+		return rc;
+
+	if (mode < DSI_DOZE_LPM || mode > DSI_DOZE_HBM)
+		return -EINVAL;
+
+	panel = display->panel;
+	rc = dsi_panel_set_doze_mode(panel, (enum dsi_doze_mode_type)mode);
+	if (rc)
+		return rc;
+
+	return count;
+}
+
+static ssize_t sysfs_fod_ui_read(struct device *dev,
+		struct device_attribute *attr, char *buf)
+{
+	struct dsi_display *display = dev_get_drvdata(dev);
+
+	if (!display)
+		return -EINVAL;
+
+	return snprintf(buf, PAGE_SIZE, "%d\n", atomic_read(&display->fod_ui));
+}
+
+static DEVICE_ATTR(doze_status, 0644,
+			sysfs_doze_status_read,
+			sysfs_doze_status_write);
+static DEVICE_ATTR(doze_mode, 0644,
+			sysfs_doze_mode_read,
+			sysfs_doze_mode_write);
+static DEVICE_ATTR(fod_ui, 0444,
+			sysfs_fod_ui_read,
+			NULL);
+
 static DEVICE_ATTR(hbm, 0644,
 			sysfs_hbm_read,
 			sysfs_hbm_write);
@@ -5397,12 +5505,27 @@ error:
 }
 
 static struct attribute *display_fs_attrs[] = {
- 	&dev_attr_hbm.attr,
+	&dev_attr_doze_status.attr,
+	&dev_attr_doze_mode.attr,
+	&dev_attr_fod_ui.attr,
+	&dev_attr_hbm.attr,
 	NULL,
 };
 static struct attribute_group display_fs_attrs_group = {
 	.attrs = display_fs_attrs,
 };
+
+void dsi_display_set_fod_ui(struct dsi_display *display, bool status)
+{
+	struct device *dev;
+
+	if (!display || !display->pdev)
+		return;
+
+	dev = &display->pdev->dev;
+	atomic_set(&display->fod_ui, status);
+	sysfs_notify(&dev->kobj, NULL, "fod_ui");
+}
 
 static int dsi_display_sysfs_init(struct dsi_display *display)
 {
@@ -5424,6 +5547,8 @@ static int dsi_display_sysfs_init(struct dsi_display *display)
 static int dsi_display_sysfs_deinit(struct dsi_display *display)
 {
 	struct device *dev = &display->pdev->dev;
+
+	sysfs_remove_group(&dev->kobj, &display_fs_attrs_group);
 
 	if (display->panel->panel_mode == DSI_OP_CMD_MODE)
 		sysfs_remove_group(&dev->kobj,
@@ -5506,6 +5631,7 @@ static int dsi_display_bind(struct device *dev,
 	}
 
 	atomic_set(&display->clkrate_change_pending, 0);
+	atomic_set(&display->fod_ui, false);
 	display->cached_clk_rate = 0;
 
 	rc = dsi_display_sysfs_init(display);
@@ -5729,6 +5855,7 @@ static void dsi_display_unbind(struct device *dev,
 	}
 
 	atomic_set(&display->clkrate_change_pending, 0);
+	atomic_set(&display->fod_ui, false);
 	(void)dsi_display_sysfs_deinit(display);
 	(void)dsi_display_debugfs_deinit(display);
 

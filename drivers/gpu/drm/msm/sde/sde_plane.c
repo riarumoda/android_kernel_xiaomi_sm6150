@@ -4882,11 +4882,20 @@ static int sde_plane_atomic_set_property(struct drm_plane *plane,
 		SDE_ERROR_PLANE(psde, "invalid state\n");
 	} else {
 		pstate = to_sde_plane_state(state);
+		idx = msm_property_index(&psde->property_info, property);
+		if (idx == PLANE_PROP_ZPOS &&
+				(val & FOD_PRESSED_LAYER_ZORDER)) {
+			val &= ~FOD_PRESSED_LAYER_ZORDER;
+			ret = msm_property_atomic_set(&psde->property_info,
+					&pstate->property_state,
+					psde->property_info.property_array[PLANE_PROP_FOD],
+					1);
+			if (ret)
+				SDE_ERROR_PLANE(psde, "failed to set fod prop\n");
+		}
 		ret = msm_property_atomic_set(&psde->property_info,
 				&pstate->property_state, property, val);
 		if (!ret) {
-			idx = msm_property_index(&psde->property_info,
-					property);
 			switch (idx) {
 			case PLANE_PROP_INPUT_FENCE:
 				_sde_plane_set_input_fence(psde, pstate, val);
