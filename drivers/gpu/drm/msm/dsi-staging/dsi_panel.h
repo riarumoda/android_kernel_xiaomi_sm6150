@@ -307,6 +307,7 @@ struct dsi_panel {
 	bool in_aod; /* set  DISPPARAM_DOZE_BRIGHTNESS_HBM/LBM only in AOD */
 	int doze_brightness;
 	bool doze_enabled;
+	bool doze_mode_set;
 	enum dsi_doze_mode_type doze_mode;
 	struct brightness_alpha_pair *fod_dim_lut;
 	u32 fod_dim_lut_count;

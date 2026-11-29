@@ -864,16 +864,21 @@ static int __dsi_panel_update_doze(struct dsi_panel *panel)
 		return 0;
 
 	if (panel->doze_enabled && panel->doze_mode == DSI_DOZE_HBM) {
+		panel->in_aod = true;
+		panel->doze_brightness = DOZE_BRIGHTNESS_HBM;
 		rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_DOZE_HBM);
 		if (rc)
 			pr_err("[%s] failed to send DSI_CMD_SET_DOZE_HBM cmd, rc=%d\n",
 					panel->name, rc);
 	} else if (panel->doze_enabled && panel->doze_mode == DSI_DOZE_LPM) {
+		panel->in_aod = true;
+		panel->doze_brightness = DOZE_BRIGHTNESS_LBM;
 		rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_DOZE_LBM);
 		if (rc)
 			pr_err("[%s] failed to send DSI_CMD_SET_DOZE_LBM cmd, rc=%d\n",
 					panel->name, rc);
 	} else {
+		panel->doze_brightness = DOZE_BRIGHTNESS_INVALID;
 		rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_NOLP);
 		if (rc)
 			pr_err("[%s] failed to send DSI_CMD_SET_NOLP cmd, rc=%d\n",
@@ -921,20 +926,28 @@ int dsi_panel_set_doze_mode(struct dsi_panel *panel,
 		enum dsi_doze_mode_type mode)
 {
 	int rc = 0;
+	bool mode_changed = false;
 
 	if (!panel)
 		return -EINVAL;
 
 	mutex_lock(&panel->panel_lock);
 
-	if (panel->doze_mode == mode)
-		goto exit;
+	panel->doze_mode_set = true;
 
-	panel->doze_mode = mode;
-	if (panel->doze_enabled)
+	if (panel->doze_mode != mode) {
+		panel->doze_mode = mode;
+		mode_changed = true;
+	}
+
+	if ((mode_changed || !panel->doze_enabled) &&
+	    (panel->doze_enabled ||
+	     panel->power_mode == SDE_MODE_DPMS_LP1 ||
+	     panel->power_mode == SDE_MODE_DPMS_LP2)) {
+		panel->doze_enabled = true;
 		rc = __dsi_panel_update_doze(panel);
+	}
 
-exit:
 	mutex_unlock(&panel->panel_lock);
 	return rc;
 }
@@ -4400,6 +4413,7 @@ struct dsi_panel *dsi_panel_get(struct device *parent,
 
 	panel->doze_mode = DSI_DOZE_LPM;
 	panel->doze_enabled = false;
+	panel->doze_mode_set = false;
 
 	rc = dsi_panel_parse_mi_config(panel, of_node);
 	if (rc)
@@ -5256,6 +5270,14 @@ int dsi_panel_set_lp1(struct dsi_panel *panel)
 		pr_err("[%s] failed to send DSI_CMD_SET_LP1 cmd, rc=%d\n",
 		       panel->name, rc);
 
+	if (panel->doze_mode_set && !panel->doze_enabled) {
+		panel->doze_enabled = true;
+		rc = __dsi_panel_update_doze(panel);
+		if (rc)
+			pr_err("[%s] failed to apply doze mode, rc=%d\n",
+			       panel->name, rc);
+	}
+
 exit:
 	mutex_unlock(&panel->panel_lock);
 	return rc;
@@ -5277,6 +5299,14 @@ int dsi_panel_set_lp2(struct dsi_panel *panel)
 	if (rc)
 		pr_err("[%s] failed to send DSI_CMD_SET_LP2 cmd, rc=%d\n",
 		       panel->name, rc);
+
+	if (panel->doze_mode_set && !panel->doze_enabled) {
+		panel->doze_enabled = true;
+		rc = __dsi_panel_update_doze(panel);
+		if (rc)
+			pr_err("[%s] failed to apply doze mode, rc=%d\n",
+			       panel->name, rc);
+	}
 	mutex_unlock(&panel->panel_lock);
 	return rc;
 }
@@ -5329,6 +5359,11 @@ int dsi_panel_set_nolp(struct dsi_panel *panel)
 
 	if (!panel->oled_panel_video_mode)
 		panel->in_aod = false;
+
+	if (panel->doze_enabled) {
+		panel->doze_enabled = false;
+		panel->doze_brightness = DOZE_BRIGHTNESS_INVALID;
+	}
 
 	if (!panel->oled_panel_video_mode &&
 		(panel->bl_config.dcs_type_ss_eb || panel->bl_config.xiaomi_f4_36_flag ||panel->bl_config.xiaomi_f4_41_flag)) {
@@ -6640,6 +6675,7 @@ int dsi_panel_disable(struct dsi_panel *panel)
 	panel->fod_dimlayer_hbm_enabled = false;
 	panel->in_aod = false;
 	panel->doze_enabled = false;
+	panel->doze_brightness = DOZE_BRIGHTNESS_INVALID;
 	panel->backlight_pulse_flag = false;
 	panel->backlight_demura_level = 0;
 	panel->fod_backlight_flag = false;
