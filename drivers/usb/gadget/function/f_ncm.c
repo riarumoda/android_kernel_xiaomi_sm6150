@@ -1655,6 +1655,7 @@ struct ncm_setup_desc {
 
 static struct ncm_setup_desc *_ncm_setup_desc;
 static DEFINE_MUTEX(ncm_setup_desc_lock);
+static DEFINE_SPINLOCK(ncm_setup_desc_spinlock);
 static unsigned int ncm_setup_desc_users;
 
 #define MIRROR_LINK_STRING_LENGTH_MAX 32
@@ -1674,10 +1675,13 @@ static void ncm_setup_work(struct work_struct *data)
 static int ncm_setup_desc_get(void)
 {
 	struct ncm_setup_desc *desc;
+	unsigned long flags;
 	int ret = 0;
 
 	mutex_lock(&ncm_setup_desc_lock);
+	spin_lock_irqsave(&ncm_setup_desc_spinlock, flags);
 	desc = _ncm_setup_desc;
+	spin_unlock_irqrestore(&ncm_setup_desc_spinlock, flags);
 	if (!desc) {
 		desc = kzalloc(sizeof(*desc), GFP_KERNEL);
 		if (!desc) {
@@ -1693,7 +1697,9 @@ static int ncm_setup_desc_get(void)
 			goto out;
 		}
 
+		spin_lock_irqsave(&ncm_setup_desc_spinlock, flags);
 		_ncm_setup_desc = desc;
+		spin_unlock_irqrestore(&ncm_setup_desc_spinlock, flags);
 	}
 	ncm_setup_desc_users++;
 out:
@@ -1704,6 +1710,7 @@ out:
 static void ncm_setup_desc_put(void)
 {
 	struct ncm_setup_desc *desc;
+	unsigned long flags;
 
 	mutex_lock(&ncm_setup_desc_lock);
 	if (WARN_ON(!ncm_setup_desc_users)) {
@@ -1716,8 +1723,10 @@ static void ncm_setup_desc_put(void)
 		return;
 	}
 
+	spin_lock_irqsave(&ncm_setup_desc_spinlock, flags);
 	desc = _ncm_setup_desc;
 	_ncm_setup_desc = NULL;
+	spin_unlock_irqrestore(&ncm_setup_desc_spinlock, flags);
 	cancel_work_sync(&desc->work);
 	device_destroy(desc->device->class, desc->device->devt);
 	kfree(desc);
@@ -1728,18 +1737,19 @@ int ncm_ctrlrequest(struct usb_composite_dev *cdev,
 			const struct usb_ctrlrequest *ctrl)
 {
 	int value = -EOPNOTSUPP;
+	struct ncm_setup_desc *desc;
+	unsigned long flags;
 
 	if (ctrl->bRequestType == 0x40 && ctrl->bRequest == 0xF0) {
-		mutex_lock(&ncm_setup_desc_lock);
-		if (_ncm_setup_desc) {
-			WRITE_ONCE(_ncm_setup_desc->minor,
-				   (uint8_t)(ctrl->wValue >> 8));
-			WRITE_ONCE(_ncm_setup_desc->major,
-				   (uint8_t)(ctrl->wValue & 0xFF));
-			schedule_work(&_ncm_setup_desc->work);
+		spin_lock_irqsave(&ncm_setup_desc_spinlock, flags);
+		desc = _ncm_setup_desc;
+		if (desc) {
+			WRITE_ONCE(desc->minor, (uint8_t)(ctrl->wValue >> 8));
+			WRITE_ONCE(desc->major, (uint8_t)(ctrl->wValue & 0xFF));
+			schedule_work(&desc->work);
 			value = 0;
 		}
-		mutex_unlock(&ncm_setup_desc_lock);
+		spin_unlock_irqrestore(&ncm_setup_desc_spinlock, flags);
 	}
 
 	return value;
