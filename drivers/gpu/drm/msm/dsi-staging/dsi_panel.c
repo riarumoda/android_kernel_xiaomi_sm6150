@@ -1112,6 +1112,20 @@ int dsi_panel_set_backlight(struct dsi_panel *panel, u32 bl_lvl)
 
 	pr_debug("backlight type:%d lvl:%d\n", bl->type, bl_lvl);
 
+	/* Apply a deferred HBM request once the backlight enters HBM range */
+	if (panel->hbm_pending && !panel->hbm_enabled &&
+		panel->bl_config.bl_max_level &&
+		bl_lvl >= panel->bl_config.bl_max_level / 2) {
+		pr_info("hbm pending, backlight %d reached hbm range, enable hbm\n",
+			bl_lvl);
+		rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_DISP_HBM_ON);
+		if (rc)
+			pr_err("failed to enable pending hbm, rc=%d\n", rc);
+		panel->skip_dimmingon = STATE_DIM_BLOCK;
+		panel->hbm_enabled = true;
+		panel->hbm_pending = false;
+	}
+
 	if (dc_set_backlight(panel, bl_lvl)) {
 		panel->last_bl_lvl = bl_lvl;
 		pr_debug("set dc backlight bacase dc enable %d, bl %d\n", panel->dc_enable, bl_lvl);
@@ -4282,6 +4296,7 @@ static int dsi_panel_parse_mi_config(struct dsi_panel *panel,
 
 	panel->thermal_hbm_disabled = false;
 	panel->hbm_enabled = false;
+	panel->hbm_pending = false;
 	panel->fod_hbm_enabled = false;
 	panel->fod_dimlayer_hbm_enabled = false;
 	panel->skip_dimmingon = STATE_NONE;
@@ -5805,7 +5820,15 @@ int panel_disp_param_send_lock(struct dsi_panel *panel, int param)
 	case DISPPARAM_HBM_ON:
 		if (param & DISPPARAM_THERMAL_SET)
 			is_thermal_call = true;
-		pr_info("hbm on, thermal_hbm_disabled = %d\n", panel->thermal_hbm_disabled);
+		pr_info("hbm on, thermal_hbm_disabled = %d, bl_lvl = %d\n",
+			panel->thermal_hbm_disabled, panel->last_bl_lvl);
+		/* The HAL requests HBM from lux alone; defer it below HBM range */
+		if (!is_thermal_call && panel->bl_config.bl_max_level &&
+			panel->last_bl_lvl < panel->bl_config.bl_max_level / 2) {
+			pr_info("defer hbm on, backlight below hbm range\n");
+			panel->hbm_pending = true;
+			break;
+		}
 		if (!panel->fod_hbm_enabled && !panel->thermal_hbm_disabled)
 			rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_DISP_HBM_ON);
 		if (is_thermal_call) {
@@ -5813,6 +5836,7 @@ int panel_disp_param_send_lock(struct dsi_panel *panel, int param)
 		} else {
 			panel->skip_dimmingon = STATE_DIM_BLOCK;
 			panel->hbm_enabled = true;
+			panel->hbm_pending = false;
 		}
 		break;
 	case DISPPARAM_HBM_FOD_ON:
@@ -5901,6 +5925,7 @@ int panel_disp_param_send_lock(struct dsi_panel *panel, int param)
 		if (param & DISPPARAM_THERMAL_SET)
 			is_thermal_call = true;
 		pr_info("hbm off\n");
+		panel->hbm_pending = false;
 		if (!panel->fod_hbm_enabled) {
 			if (panel->f4_51_ctrl_flag) {
 				cmds = priv_info->cmd_sets[DSI_CMD_SET_DISP_HBM_OFF].cmds;
@@ -6548,6 +6573,7 @@ int dsi_panel_enable(struct dsi_panel *panel)
 	}
 
 	panel->hbm_enabled = false;
+	panel->hbm_pending = false;
 	panel->fod_hbm_enabled = false;
 	panel->fod_dimlayer_hbm_enabled = false;
 	panel->in_aod = false;
@@ -6672,6 +6698,7 @@ int dsi_panel_disable(struct dsi_panel *panel)
 	panel->skip_dimmingon = STATE_NONE;
 	panel->fod_hbm_enabled = false;
 	panel->hbm_enabled = false;
+	panel->hbm_pending = false;
 	panel->fod_dimlayer_hbm_enabled = false;
 	panel->in_aod = false;
 	panel->doze_enabled = false;

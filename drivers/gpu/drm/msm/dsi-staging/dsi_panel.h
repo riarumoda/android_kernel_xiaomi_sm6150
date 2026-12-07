@@ -276,6 +276,7 @@ struct dsi_panel {
 	bool k6_dc_flag;
 
 	bool hbm_enabled;
+	bool hbm_pending;
 	bool thermal_hbm_disabled;
 	u32 hbm_brightness;
 	bool fod_hbm_enabled;
