@@ -1189,7 +1189,7 @@ static enum power_supply_property verify_props[] = {
 static int verify_get_property(struct power_supply *psy, enum power_supply_property psp,
 					union power_supply_propval *val)
 {
-	int ret;
+	int ret = 0;
 	unsigned char buf[50];
 #ifdef CONFIG_K6_CHARGE
 	struct ds28e16_data *data = power_supply_get_drvdata(psy);
