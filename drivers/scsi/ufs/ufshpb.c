@@ -1788,6 +1788,13 @@ put_hpb:
 	ufshpb_lu_put(hpb);
 }
 
+static inline bool ufshpb_pm_in_progress(struct ufshpb_lu *hpb)
+{
+	struct ufs_hba *hba = hpb->ufsf->hba;
+
+	return hba->pm_op_in_progress || hba->clk_gating.is_suspended;
+}
+
 static int ufshpb_execute_map_req_wait(struct ufshpb_lu *hpb,
 				       unsigned char *cmd,
 				       struct ufshpb_subregion *srgn)
@@ -1801,6 +1808,9 @@ static int ufshpb_execute_map_req_wait(struct ufshpb_lu *hpb,
 	struct scsi_sense_hdr sshdr = {0};
 	unsigned long flags;
 	int ret = 0;
+
+	if (ufshpb_pm_in_progress(hpb))
+		return -ENODEV;
 
 	sdev = ufsf->sdev_ufs_lu[hpb->lun];
 	if (!sdev) {
@@ -1928,6 +1938,9 @@ static void ufshpb_work_handler(struct work_struct *work)
 
 	hpb = container_of(work, struct ufshpb_lu, ufshpb_work);
 	HPB_DEBUG(hpb, "worker start for pinned region");
+
+	if (ufshpb_pm_in_progress(hpb))
+		return;
 
 	if (!list_empty(&hpb->lh_pinned_srgn)) {
 		ret = ufshpb_issue_map_req_from_list(hpb);
@@ -2121,6 +2134,10 @@ static void ufshpb_task_workq_fn(struct work_struct *work)
 	int ret;
 
 	hpb = container_of(work, struct ufshpb_lu, ufshpb_task_workq);
+
+	if (ufshpb_pm_in_progress(hpb))
+		return;
+
 	ret = ufshpb_lu_get(hpb);
 	if (ret) {
 		WARNING_MSG("warning: ufshpb_lu_get failed %d..", ret);
