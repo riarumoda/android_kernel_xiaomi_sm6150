@@ -1164,6 +1164,8 @@ static int signals_sendmsg(struct task_struct *task, struct millet_msg *msg,
 			   struct millet *millet)
 {
 	u32 *last;
+	u32 old = 0;
+	int ret;
 
 	if (!task || !msg || !millet) {
 		pr_err("%s input invalid\n", __func__);
@@ -1180,12 +1182,16 @@ static int signals_sendmsg(struct task_struct *task, struct millet_msg *msg,
 
 	last = millet->ch[MILLET_MOD_BINDER - 1].priv;
 	if (last) {
-		if (*last == msg->status)
+		old = READ_ONCE(*last);
+		if (old == msg->status)
 			return 0;
-		*last = msg->status;
 	}
 
-	return millet_sendto_user(task, msg, millet);
+	ret = millet_sendto_user(task, msg, millet);
+	if (!ret && last)
+		cmpxchg(last, old, msg->status);
+
+	return ret;
 }
 
 static void signas_init_millet(struct millet *millet)
@@ -1207,8 +1213,6 @@ static int send_signal(int sig, struct siginfo *info, struct task_struct *t,
 		struct millet_msg msg;
 
 		memset(&msg, 0, sizeof(msg));
-		msg.field_68.task = current;
-		msg.field_70.task = t;
 		millet_sendmsg(MILLET_MOD_SIG, t, &msg);
 	}
 #endif

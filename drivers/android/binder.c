@@ -3184,21 +3184,27 @@ static void binder_millet_report(struct binder_proc *proc,
 static int binder_sendmsg(struct task_struct *task, struct millet_msg *msg,
 			  struct millet *millet)
 {
+	struct task_struct *from;
+
 	if (!task || !msg || !millet) {
 		pr_err("binder: %s input invalid\n", __func__);
 		return -1;
 	}
 
+	from = msg->field_68.task;
+
 	msg->msg = MILLET_MSG_REPORT;
 	msg->module = MILLET_MOD_BINDER;
-	msg->pid = msg->field_68.task->pid;
-	msg->status = task_uid(msg->field_68.task).val;
+	msg->pid = from->pid;
+	msg->status = task_uid(from).val;
 	msg->peer_pid = msg->field_70.task->pid;
 	msg->uid = task_uid(msg->field_70.task).val;
 
-	if (!freezing(msg->field_68.task) &&
-	    !(msg->field_68.task->flags & PF_FROZEN))
+	if (!freezing(from) && !(from->flags & PF_FROZEN))
 		return 0;
+
+	msg->field_68.val = 0;
+	msg->field_70.val = 0;
 
 	return millet_sendto_user(task, msg, millet);
 }
@@ -3221,6 +3227,7 @@ static int binder_st_sendmsg(struct task_struct *task, struct millet_msg *msg,
 
 	msg->msg = MILLET_MSG_REPORT;
 	msg->module = MILLET_MOD_BINDER_STAT;
+	msg->field_68.val = 0;
 
 	return millet_sendto_user(task, msg, millet);
 }
@@ -3242,7 +3249,7 @@ static int binder_recv_hook(void *msg, u32 len)
 	struct binder_thread *thread;
 	struct rb_node *node;
 	struct task_struct *target;
-	u32 uid = cmd->cmd;
+	u32 uid = cmd->uid;
 	bool reported = false;
 
 	mutex_lock(&binder_procs_lock);

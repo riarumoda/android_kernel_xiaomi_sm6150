@@ -50,6 +50,7 @@ static struct millet millet_sk;
 static struct proc_dir_entry *millet_rootdir;
 static unsigned int millet_v = 1;
 static u32 uid_rec[MILLET_UID_REC_MAX];
+static DEFINE_SPINLOCK(uid_rec_lock);
 
 int register_millet_hook(u32 type,
 			 int (*recv_from)(void *msg, u32 len),
@@ -230,7 +231,7 @@ int millet_sendmsg(u32 type, struct task_struct *task, struct millet_msg *msg)
 	spin_lock_irqsave(&ch->lock, flags);
 	if (ret < 0)
 		ch->send_fail++;
-	else if (ret > 0)
+	else
 		ch->send_suc++;
 	ch->runtime_us += ktime_to_us(ktime_get()) - ktime_to_us(start);
 	spin_unlock_irqrestore(&ch->lock, flags);
@@ -275,15 +276,16 @@ static void millet_recv_handler(struct sk_buff *skb)
 	if (millet_debug)
 		pr_info("millet: kernel millet receive msg now\n");
 
-	if (skb->len <= 0xf) {
+	if (skb->len < sizeof(struct nlmsghdr)) {
 		pr_err("millet: msg len is invalid\n");
 		return;
 	}
 
 	nlh = nlmsg_hdr(skb);
-	if (nlh->nlmsg_len <= 0x5f) {
-		pr_err("millet: msg len err %d need %d\n",
-		       nlh->nlmsg_len, 0x60);
+	if (nlh->nlmsg_len < sizeof(struct nlmsghdr) + sizeof(*cmd) ||
+	    nlh->nlmsg_len > skb->len) {
+		pr_err("millet: msg len err %d skb len %d\n",
+		       nlh->nlmsg_len, skb->len);
 		return;
 	}
 
@@ -387,17 +389,17 @@ static ssize_t millet_stat_write(struct file *file, const char __user *buf,
 				 size_t count, loff_t *ppos)
 {
 	char value[8] = { 0 };
-	char c;
 	long val;
 	int i;
 
 	if (count) {
-		if (copy_from_user(&c, buf, 1))
+		if (copy_from_user(value, buf, min_t(size_t, count,
+						     sizeof(value) - 1)))
 			return -EFAULT;
-		value[0] = c;
 	}
 
-	val = simple_strtol(value, NULL, 10);
+	if (kstrtol(value, 10, &val))
+		return -EINVAL;
 	pr_info("millet: input value number: %d\n", (int)val);
 
 	if (val == 1) {
@@ -453,20 +455,27 @@ static const struct file_operations millet_version_fops = {
 static void pkg_report_uid(u32 uid, const char *name)
 {
 	struct millet_msg msg;
+	unsigned long flags;
+	bool found = false;
 	int i;
 
+	spin_lock_irqsave(&uid_rec_lock, flags);
 	for (i = 0; i < MILLET_UID_REC_MAX; i++) {
 		if (uid_rec[i] != uid)
 			continue;
-		if (cmpxchg(&uid_rec[i], uid, 0) != uid)
-			return;
-
-		memset(&msg, 0, sizeof(msg));
-		msg.field_68.uid = uid;
-		if (millet_sendmsg(MILLET_MOD_PKG, current, &msg) < 0)
-			pr_err("%s : up report failed!\n", name);
-		return;
+		uid_rec[i] = 0;
+		found = true;
+		break;
 	}
+	spin_unlock_irqrestore(&uid_rec_lock, flags);
+
+	if (!found)
+		return;
+
+	memset(&msg, 0, sizeof(msg));
+	msg.field_68.uid = uid;
+	if (millet_sendmsg(MILLET_MOD_PKG, current, &msg) < 0)
+		pr_err("%s : up report failed!\n", name);
 }
 
 static unsigned int pkg_check_sock(struct sock *sk, const char *name)
@@ -577,20 +586,22 @@ static int pkg_recv_hook(void *msg, u32 len)
 {
 	struct millet_cmd *cmd = msg;
 	u32 uid = cmd->uid;
+	unsigned long flags;
 	int i, slot = MILLET_UID_REC_MAX;
 
+	spin_lock_irqsave(&uid_rec_lock, flags);
 	switch (cmd->cmd) {
 	case MILLET_PKG_ADD:
 		for (i = 0; i < MILLET_UID_REC_MAX; i++) {
 			if (uid_rec[i] == uid)
-				return 0;
+				goto out;
 			if (slot == MILLET_UID_REC_MAX && !uid_rec[i])
 				slot = i;
 		}
 		if (slot >= MILLET_UID_REC_MAX) {
 			pr_err("%s : add uid:%d failed (full)!\n",
 			       "pkg_add_uid", uid);
-			return 0;
+			goto out;
 		}
 		uid_rec[slot] = uid;
 		break;
@@ -607,6 +618,8 @@ static int pkg_recv_hook(void *msg, u32 len)
 			uid_rec[i] = 0;
 		break;
 	}
+out:
+	spin_unlock_irqrestore(&uid_rec_lock, flags);
 
 	return 0;
 }
@@ -709,7 +722,7 @@ int millet_can_attach(struct cgroup_taskset *tset)
 			continue;
 
 		pr_err("millet: Permission problem\n");
-		return 1;
+		return -EPERM;
 	}
 
 	return 0;
