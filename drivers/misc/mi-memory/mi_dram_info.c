@@ -12,7 +12,7 @@ u8 get_ddr_size(void)
 	u8 ddr_size_in_GB = 0;
 
 	ddr_size_in_GB = memblock_mem_size_in_gb();
-	pr_info("memblock_mem_size %lx\n", ddr_size_in_GB);
+	pr_info("memblock_mem_size %u\n", ddr_size_in_GB);
 
 	if (ddr_size_in_GB > 16 && ddr_size_in_GB <= 18)
 		ddr_size_in_GB = 18;
