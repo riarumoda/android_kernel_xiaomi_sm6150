@@ -70,7 +70,8 @@ static ssize_t dump_string_desc_serial_show(struct device *dev,
 
 	count += snprintf((buf + count), PAGE_SIZE, "serial:");
 
-	for (i = 2; i <  ser_number[QUERY_DESC_LENGTH_OFFSET]; i += 2)
+	for (i = 2; i + 1 < sizeof(ser_number) &&
+		    i < ser_number[QUERY_DESC_LENGTH_OFFSET]; i += 2)
 		count += snprintf((buf + count), PAGE_SIZE, "%02x%02x",
 			ser_number[i], ser_number[i+1]);
 
@@ -139,12 +140,12 @@ static ssize_t dump_device_desc_show(struct device *dev, struct device_attribute
 		case WORD:
 			count += snprintf((buf + count), PAGE_SIZE,
 			"Device Descriptor[Byte offset 0x%x]: %s = 0x%x\n",
-				tmp->offset, tmp->name, (u16)*p);
+				tmp->offset, tmp->name, *(u16 *)p);
 			break;
 		case DWORD:
 			count += snprintf((buf + count), PAGE_SIZE,
 			"Device Descriptor[Byte offset 0x%x]: %s = 0x%x\n",
-				tmp->offset, tmp->name, (u32)*p);
+				tmp->offset, tmp->name, *(u32 *)p);
 			break;
 		default:
 			count += snprintf((buf + count), PAGE_SIZE,
@@ -165,6 +166,8 @@ static ssize_t show_hba_show(struct device *dev, struct device_attribute *attr,
 	uint32_t count = 0;
 
 	send_ufs_hba_data(&hba);
+	if (!hba)
+		return 0;
 
 	count += snprintf((buf + count), PAGE_SIZE,
 		"hba->outstanding_tasks = 0x%x\n", (u32)hba->outstanding_tasks);
@@ -424,6 +427,8 @@ static ssize_t hr_show(struct device *dev, struct device_attribute *attr, char *
 	struct scsi_device *sdev;
 
 	send_ufs_hba_data(&hba);
+	if (!hba || !hba->sdev_ufs_device)
+		return 0;
 
 	sdev = hba->sdev_ufs_device;
 
@@ -487,7 +492,8 @@ static ssize_t tag_stats_show(struct device *dev, struct device_attribute *attr,
 	ufs_stats = &hba->ufs_stats;
 
 	if (!ufs_stats->enabled) {
-		count += snprintf((buf + count), PAGE_SIZE, "ufs statistics are disabled\n");
+		count += scnprintf((buf + count), PAGE_SIZE - count,
+				   "ufs statistics are disabled\n");
 		goto exit;
 	}
 
@@ -495,15 +501,16 @@ static ssize_t tag_stats_show(struct device *dev, struct device_attribute *attr,
 
 	spin_lock_irqsave(hba->host->host_lock, flags);
 	/* Header */
-	count += snprintf((buf + count), PAGE_SIZE,
+	count += scnprintf((buf + count), PAGE_SIZE - count,
 	" Tag Stat\t\t%s Number of pending reqs upon issue (Q fullness)\n",
 	sep);
 	for (i = 0; i < TAB_CHARS * (TS_NUM_STATS + 4); i++) {
-		count += snprintf((buf + count), PAGE_SIZE, "-");
+		count += scnprintf((buf + count), PAGE_SIZE - count, "-");
 		if (i == (TAB_CHARS * 3 - 1))
-			count += snprintf((buf + count), PAGE_SIZE, "%s", sep);
+			count += scnprintf((buf + count), PAGE_SIZE - count,
+					   "%s", sep);
 	}
-	count += snprintf((buf + count), PAGE_SIZE,
+	count += scnprintf((buf + count), PAGE_SIZE - count,
 	"\n #\tnum uses\t%s\t #\tAll\tRead\tWrite\tUrg.R\tUrg.W\tFlush\n", sep);
 
 	/* values */
@@ -517,25 +524,27 @@ static ssize_t tag_stats_show(struct device *dev, struct device_attribute *attr,
 			continue;
 
 		is_tag_empty = false;
-		count += snprintf((buf + count), PAGE_SIZE, " %d\t ", i);
+		count += scnprintf((buf + count), PAGE_SIZE - count, " %d\t ", i);
 		for (j = 0; j < TS_NUM_STATS; j++) {
-			count += snprintf((buf + count), PAGE_SIZE, "%llu\t",
+			count += scnprintf((buf + count), PAGE_SIZE - count,
+					   "%llu\t",
 				ufs_stats->tag_stats[i][j]);
 			if (j != 0)
 				continue;
-			count += snprintf((buf + count), PAGE_SIZE, "\t%s\t %d\t%llu\t", sep, i,
+			count += scnprintf((buf + count), PAGE_SIZE - count,
+					   "\t%s\t %d\t%llu\t", sep, i,
 				ufs_stats->tag_stats[i][TS_READ] +
 				ufs_stats->tag_stats[i][TS_WRITE] +
 				ufs_stats->tag_stats[i][TS_URGENT_READ] +
 				ufs_stats->tag_stats[i][TS_URGENT_WRITE] +
 				ufs_stats->tag_stats[i][TS_FLUSH]);
 		}
-		count += snprintf((buf + count), PAGE_SIZE, "\n");
+		count += scnprintf((buf + count), PAGE_SIZE - count, "\n");
 	}
 	spin_unlock_irqrestore(hba->host->host_lock, flags);
 
 	if (is_tag_empty)
-		count += snprintf((buf + count), PAGE_SIZE,
+		count += scnprintf((buf + count), PAGE_SIZE - count,
 			"%s: All tags statistics are empty\n", __func__);
 
 exit:

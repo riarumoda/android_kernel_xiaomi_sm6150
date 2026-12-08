@@ -27,6 +27,8 @@ static int __init mi_memory_sysfs_init(void)
 	int ret = 0;
 
 	mi_memory = kzalloc(sizeof(struct memory_info), GFP_KERNEL);
+	if (!mi_memory)
+		return -ENOMEM;
 
 	mi_memory->mem_class = class_create(THIS_MODULE, MI_MEMORY_CLASS);
 	if (IS_ERR(mi_memory->mem_class)) {

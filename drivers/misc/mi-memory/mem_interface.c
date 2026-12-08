@@ -32,6 +32,9 @@ int ufshcd_read_desc_mi(struct ufs_hba *hba, enum desc_idn desc_id,
 {
 	int ret = 0;
 
+	if (!hba || !hba->dev)
+		return -ENODEV;
+
 	pm_runtime_get_sync(hba->dev);
 	ret = ufshcd_read_desc_param(hba, desc_id, desc_index, 0, buf, size);
 	pm_runtime_put_sync(hba->dev);
@@ -47,6 +50,9 @@ int ufs_get_string_desc(void *buf, int size, enum device_desc_param pname, bool 
 	int ret = 0;
 	int desc_len = QUERY_DESC_MAX_SIZE;
 	u8 *desc_buf;
+
+	if (!hba || !hba->dev)
+		return -ENODEV;
 
 	desc_buf = kzalloc(QUERY_DESC_MAX_SIZE, GFP_KERNEL);
 	if (!desc_buf)
@@ -85,6 +91,9 @@ int ufs_read_desc_param(enum desc_idn desc_id, u8 desc_index, u8 param_offset,
 
 	if (param_size > 8)
 		return -EINVAL;
+
+	if (!hba || !hba->dev)
+		return -ENODEV;
 
 	pm_runtime_get_sync(hba->dev);
 	ret = ufshcd_read_desc_param(hba, desc_id, desc_index,
