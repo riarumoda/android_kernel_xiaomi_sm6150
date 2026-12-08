@@ -2038,6 +2038,7 @@ extern bool get_minor_window_cpumask(struct task_struct *p,
 				     struct cpumask *mask);
 extern bool migt_is_render_thread(struct task_struct *p);
 extern void migt_wake_render(struct task_struct *p);
+extern void migt_handle_minor_window(struct task_struct *p);
 #endif
 
 #endif

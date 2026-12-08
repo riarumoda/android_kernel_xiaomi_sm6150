@@ -8554,7 +8554,7 @@ static inline int wake_energy(struct task_struct *p, int prev_cpu,
 }
 
 #ifdef CONFIG_MIGT
-static inline void migt_handle_minor_window(struct task_struct *p)
+void migt_handle_minor_window(struct task_struct *p)
 {
 	cpumask_t mask;
 
@@ -8563,9 +8563,16 @@ static inline void migt_handle_minor_window(struct task_struct *p)
 			p->migt.flag |= MIGT_MINOR_TASK;
 			cpumask_copy(&p->migt.cpus_allowed, &p->cpus_allowed);
 		}
-		cpumask_copy(&p->cpus_allowed, &mask);
-		p->nr_cpus_allowed = cpumask_weight(&mask);
-	} else if (p->migt.flag & MIGT_MINOR_TASK) {
+
+		cpumask_and(&mask, &mask, &p->migt.cpus_allowed);
+		if (!cpumask_empty(&mask)) {
+			cpumask_copy(&p->cpus_allowed, &mask);
+			p->nr_cpus_allowed = cpumask_weight(&mask);
+			return;
+		}
+	}
+
+	if (p->migt.flag & MIGT_MINOR_TASK) {
 		p->migt.flag &= ~MIGT_MINOR_TASK;
 		cpumask_copy(&p->cpus_allowed, &p->migt.cpus_allowed);
 		p->nr_cpus_allowed = cpumask_weight(&p->cpus_allowed);
@@ -8596,10 +8603,6 @@ select_task_rq_fair(struct task_struct *p, int prev_cpu, int sd_flag, int wake_f
 	int want_affine = 0;
 	int want_energy = 0;
 	int sync = wake_flags & WF_SYNC;
-
-#ifdef CONFIG_MIGT
-	migt_handle_minor_window(p);
-#endif
 
 	rcu_read_lock();
 

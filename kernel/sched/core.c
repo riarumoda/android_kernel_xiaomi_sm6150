@@ -1120,6 +1120,17 @@ void do_set_cpus_allowed(struct task_struct *p, const struct cpumask *new_mask)
 		enqueue_task(rq, p, ENQUEUE_RESTORE | ENQUEUE_NOCLOCK);
 	if (running)
 		set_curr_task(rq, p);
+
+#ifdef CONFIG_MIGT
+	/*
+	 * An explicit affinity change supersedes a temporary MIGT window;
+	 * remember it so the next wake re-applies the cluster restriction.
+	 */
+	if (p->migt.flag & MIGT_MINOR_TASK) {
+		p->migt.flag &= ~MIGT_MINOR_TASK;
+		cpumask_copy(&p->migt.cpus_allowed, new_mask);
+	}
+#endif
 }
 
 /*
@@ -1639,6 +1650,9 @@ int select_task_rq(struct task_struct *p, int cpu, int sd_flags, int wake_flags,
 
 	lockdep_assert_held(&p->pi_lock);
 
+#ifdef CONFIG_MIGT
+	migt_handle_minor_window(p);
+#endif
 	if (p->nr_cpus_allowed > 1)
 		cpu = p->sched_class->select_task_rq(p, cpu, sd_flags, wake_flags,
 						     sibling_count_hint);
