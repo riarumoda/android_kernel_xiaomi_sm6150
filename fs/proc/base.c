@@ -2652,17 +2652,15 @@ static ssize_t sf_binder_task_write(struct file *file, const char __user *buf,
 	if (!p)
 		return -ESRCH;
 
-	if (p != current) {
-		if (!capable(CAP_SYS_NICE)) {
-			count = -EPERM;
-			goto out;
-		}
+	if (!capable(CAP_SYS_NICE)) {
+		count = -EPERM;
+		goto out;
+	}
 
-		err = security_task_setscheduler(p);
-		if (err) {
-			count = err;
-			goto out;
-		}
+	err = security_task_setscheduler(p);
+	if (err) {
+		count = err;
+		goto out;
 	}
 
 	task_lock(p);
@@ -2736,17 +2734,15 @@ static ssize_t critical_rt_task_write(struct file *file, const char __user *buf,
 	if (!p)
 		return -ESRCH;
 
-	if (p != current) {
-		if (!capable(CAP_SYS_NICE)) {
-			count = -EPERM;
-			goto out;
-		}
+	if (!capable(CAP_SYS_NICE)) {
+		count = -EPERM;
+		goto out;
+	}
 
-		err = security_task_setscheduler(p);
-		if (err) {
-			count = err;
-			goto out;
-		}
+	err = security_task_setscheduler(p);
+	if (err) {
+		count = err;
+		goto out;
 	}
 
 	task_lock(p);
