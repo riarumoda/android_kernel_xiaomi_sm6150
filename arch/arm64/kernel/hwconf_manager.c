@@ -65,7 +65,7 @@ int add_hw_component_info(char *component_name, char *key, char *value)
 {
 	cJSON *component;
 
-	if (!info_manager->hw_config) {
+	if (!info_manager || !info_manager->hw_config) {
 		pr_err("hwconfig_manager is still not ready.\n");
 		return -EINVAL;
 	}
@@ -98,7 +98,7 @@ int register_hw_component_info(char *component_name)
 {
 	cJSON *component;
 
-	if (!info_manager->hw_config) {
+	if (!info_manager || !info_manager->hw_config) {
 		pr_err("hwconfig_manager is still not ready.\n");
 		return -EINVAL;
 	}
@@ -130,7 +130,7 @@ int unregister_hw_component_info(char *component_name)
 {
 	cJSON *component;
 
-	if (!info_manager->hw_config) {
+	if (!info_manager || !info_manager->hw_config) {
 		pr_err("hwconfig_manager is still not ready.\n");
 		return -EINVAL;
 	}
@@ -140,8 +140,9 @@ int unregister_hw_component_info(char *component_name)
 	if (!component)
 		return -EINVAL;
 
-	cJSON_DetachItemFromObject(info_manager->hw_config,
-				   component_name);
+	component = cJSON_DetachItemFromObject(info_manager->hw_config,
+					       component_name);
+	cJSON_Delete(component);
 
 	return 0;
 }
@@ -151,7 +152,7 @@ int update_hw_monitor_info(char *component_name, char *mon_key, char *mon_value)
 {
 	cJSON *component;
 
-	if (!info_manager->hw_monitor) {
+	if (!info_manager || !info_manager->hw_monitor) {
 		pr_err("hwconfig_manager is still not ready.\n");
 		return -EINVAL;
 	}
@@ -187,7 +188,7 @@ int add_hw_monitor_info(char *component_name, char *mon_key, char *mon_value)
 {
 	cJSON *component;
 
-	if (!info_manager->hw_monitor) {
+	if (!info_manager || !info_manager->hw_monitor) {
 		pr_err("hwconfig_manager is still not ready.\n");
 		return -EINVAL;
 	}
@@ -220,7 +221,7 @@ int register_hw_monitor_info(char *component_name)
 {
 	cJSON *component;
 
-	if (!info_manager->hw_monitor) {
+	if (!info_manager || !info_manager->hw_monitor) {
 		pr_err("hwconfig_manager is still not ready.\n");
 		return -EINVAL;
 	}
@@ -252,7 +253,7 @@ int unregister_hw_monitor_info(char *component_name)
 {
 	cJSON *component;
 
-	if (!info_manager->hw_monitor) {
+	if (!info_manager || !info_manager->hw_monitor) {
 		pr_err("hwconfig_manager is still not ready.\n");
 		return -EINVAL;
 	}
@@ -262,8 +263,9 @@ int unregister_hw_monitor_info(char *component_name)
 	if (!component)
 		return -EINVAL;
 
-	cJSON_DetachItemFromObject(info_manager->hw_monitor,
-				   component_name);
+	component = cJSON_DetachItemFromObject(info_manager->hw_monitor,
+					       component_name);
+	cJSON_Delete(component);
 
 	return 0;
 }
@@ -288,7 +290,7 @@ static ssize_t hw_info_store(struct kobject *kobj,
 	memset(crypto_key, 0, sizeof(crypto_key));
 	memcpy(crypto_key, buf, copy_len);
 
-	pr_debug("%s crypto_key=%s\n", __func__, crypto_key);
+	pr_debug("%s\n", __func__);
 
 	return count;
 }
@@ -395,51 +397,52 @@ static ssize_t hw_info_show(struct kobject *kobj,
 	char *padding;
 	int blocks = 0;
 	ssize_t out_len;
+	struct crypto_cipher *tfm;
 
 	if (!strncmp(crypto_key, INIT_KEY, sizeof(crypto_key))) {
 		pr_err("crypto_key == INIT_KEY\n");
 		return 0;
 	}
 
-	/* FIX (weakness 2): capture pointer so we can free it below. */
+	if (!info_manager || !info_manager->hw_config)
+		return 0;
+
 	src = cJSON_Print(info_manager->hw_config);
 	if (!src)
 		return 0;
 
 	src_len = strlen(src);
 
-	/* FIX (weakness 1): refuse to encrypt if the ciphertext would
-	 * overflow the sysfs page (PAGE_SIZE bytes). */
-	if (src_len >= PAGE_SIZE) {
-		pr_err("hwconf: hw_info JSON too large (%zu bytes), truncating\n",
-		       src_len);
-		src_len = PAGE_SIZE - 1;
-	}
-
 	/* Allocate transform for AES CRYPTO_ALG_TYPE_BLKCIPHER */
-	info_manager->tfm = crypto_alloc_cipher("aes",
+	tfm = crypto_alloc_cipher("aes",
 			CRYPTO_ALG_TYPE_BLKCIPHER, CRYPTO_ALG_ASYNC);
-	if (IS_ERR(info_manager->tfm)) {
+	if (IS_ERR(tfm)) {
 		pr_err("Failed to load transform for aes mode!\n");
 		kfree(src);
 		return 0;
 	}
 
-	pr_debug("%s crypto_key=%s\n", __func__, crypto_key);
-	ret = crypto_cipher_setkey(info_manager->tfm, crypto_key,
-				   sizeof(crypto_key));
+	pr_debug("%s\n", __func__);
+	ret = crypto_cipher_setkey(tfm, crypto_key, sizeof(crypto_key));
 	if (ret) {
 		pr_err("Failed to setkey\n");
-		crypto_free_cipher(info_manager->tfm);
+		crypto_free_cipher(tfm);
 		kfree(src);
 		return 0;
 	}
 
-	blocksize = crypto_cipher_blocksize(info_manager->tfm);
+	blocksize = crypto_cipher_blocksize(tfm);
 	if (!blocksize) {
-		crypto_free_cipher(info_manager->tfm);
+		crypto_free_cipher(tfm);
 		kfree(src);
 		return 0;
+	}
+
+	/* Keep the block-rounded ciphertext below PAGE_SIZE. */
+	if (src_len > PAGE_SIZE - blocksize) {
+		pr_err("hwconf: hw_info JSON too large (%zu bytes), truncating\n",
+		       src_len);
+		src_len = PAGE_SIZE - blocksize;
 	}
 
 	/* FIX (weakness 1): allocate a separate bounce buffer for the
@@ -447,19 +450,18 @@ static ssize_t hw_info_show(struct kobject *kobj,
 	 * until we know the ciphertext fits. */
 	src_buf = kzalloc(src_len + blocksize, GFP_KERNEL);
 	if (!src_buf) {
-		crypto_free_cipher(info_manager->tfm);
+		crypto_free_cipher(tfm);
 		kfree(src);
 		return -ENOMEM;
 	}
 	memcpy(src_buf, src, src_len);
 
-	/* FIX (weakness 2): JSON string no longer needed. */
 	kfree(src);
 
 	padding = kmalloc(blocksize + 1, GFP_KERNEL);
 	if (!padding) {
 		kfree(src_buf);
-		crypto_free_cipher(info_manager->tfm);
+		crypto_free_cipher(tfm);
 		return -ENOMEM;
 	}
 
@@ -467,8 +469,7 @@ static ssize_t hw_info_show(struct kobject *kobj,
 	for (i = 0; i < src_len; i += blocksize) {
 		memset(padding, 0, blocksize + 1);
 		strlcpy(padding, &src_buf[i], blocksize + 1);
-		crypto_cipher_encrypt_one(info_manager->tfm,
-					  &buf[i], padding);
+		crypto_cipher_encrypt_one(tfm, &buf[i], padding);
 		blocks++;
 	}
 
@@ -476,7 +477,7 @@ static ssize_t hw_info_show(struct kobject *kobj,
 
 	kfree(padding);
 	kfree(src_buf);
-	crypto_free_cipher(info_manager->tfm);
+	crypto_free_cipher(tfm);
 
 #if __HWINFO_DECRYPT_DEBUG__
 	hw_info_decrypt_test(buf, out_len);
@@ -496,7 +497,7 @@ static ssize_t hw_mon_store(struct kobject *kobj,
 	char component_name[32] = { 0 };
 	int len;
 
-	len = sscanf(buf, "%s %d", component_name, &on);
+	len = sscanf(buf, "%31s %d", component_name, &on);
 
 	pr_debug("%s component_name=%s, on=%d\n", __func__, component_name, on);
 
@@ -517,11 +518,13 @@ static ssize_t hw_mon_show(struct kobject *kobj,
 					0, NULL);
 	mutex_unlock(&hw_mon_notifier_lock);
 
-	/* FIX (weakness 2): capture and free the cJSON_Print() result. */
+	if (!info_manager || !info_manager->hw_monitor)
+		return 0;
+
 	json = cJSON_Print(info_manager->hw_monitor);
 	if (!json)
 		return 0;
-	ret = snprintf(buf, PAGE_SIZE, "%s\n", json);
+	ret = scnprintf(buf, PAGE_SIZE, "%s\n", json);
 	kfree(json);
 	return ret;
 }
@@ -578,7 +581,7 @@ int hw_monitor_notifier_register(struct notifier_block *nb)
 {
 	int ret;
 
-	if (!nb || !info_manager->hw_mon_inited)
+	if (!nb || !info_manager || !info_manager->hw_mon_inited)
 		return -EINVAL;
 	mutex_lock(&hw_mon_notifier_lock);
 	ret = raw_notifier_chain_register(&hw_mon_notifier_list, nb);
@@ -593,7 +596,7 @@ int hw_monitor_notifier_unregister(struct notifier_block *nb)
 {
 	int ret;
 
-	if (!nb || !info_manager->hw_mon_inited)
+	if (!nb || !info_manager || !info_manager->hw_mon_inited)
 		return -EINVAL;
 	mutex_lock(&hw_mon_notifier_lock);
 	ret = raw_notifier_chain_unregister(&hw_mon_notifier_list,
@@ -635,10 +638,12 @@ static int __init hwconf_init(void)
 
 sys_fail:
 	kobject_del(info_manager->hwconf_kobj);
+	kobject_put(info_manager->hwconf_kobj);
 fail:
 	cJSON_Delete(info_manager->hw_config);
 	cJSON_Delete(info_manager->hw_monitor);
 	kfree(info_manager);
+	info_manager = NULL;
 
 	return ret;
 }
