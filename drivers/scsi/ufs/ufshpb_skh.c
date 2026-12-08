@@ -1434,6 +1434,13 @@ static inline void skhpb_add_subregion_to_req_list(struct skhpb_lu *hpb,
 	cp->subregion_state = SKHPB_SUBREGION_ISSUED;
 }
 
+static inline bool skhpb_pm_in_progress(struct skhpb_lu *hpb)
+{
+	struct ufs_hba *hba = hpb->hba;
+
+	return hba->pm_op_in_progress || hba->clk_gating.is_suspended;
+}
+
 static int skhpb_execute_req(struct skhpb_lu *hpb, unsigned char *cmd,
 		struct skhpb_subregion *cp)
 {
@@ -1447,6 +1454,9 @@ static int skhpb_execute_req(struct skhpb_lu *hpb, unsigned char *cmd,
 	struct scsi_sense_hdr sshdr = {0};
 	unsigned long flags;
 	int ret = 0;
+
+	if (skhpb_pm_in_progress(hpb))
+		return -ENODEV;
 
 	spin_lock_irqsave(hba->host->host_lock, flags);
 	sdp = hba->sdev_ufs_lu[hpb->lun];
@@ -1574,6 +1584,9 @@ static void skhpb_pinned_work_handler(struct work_struct *work)
 
 	SKHPB_DRIVER_D("worker start\n");
 
+	if (skhpb_pm_in_progress(hpb))
+		return;
+
 	if (!list_empty(&hpb->lh_subregion_req)) {
 		pm_runtime_get_sync(SKHPB_DEV(hpb));
 		ret = skhpb_issue_map_req_from_list(hpb);
@@ -1603,6 +1616,9 @@ static void skhpb_map_req_retry_work_handler(struct work_struct *work)
 
 	hpb = container_of(dwork, struct skhpb_lu, skhpb_map_req_retry_work);
 	SKHPB_DRIVER_D("retry worker start");
+
+	if (skhpb_pm_in_progress(hpb))
+		return;
 
 	spin_lock_irqsave(&hpb->map_list_lock, flags);
 	list_splice_init(&hpb->lh_map_req_retry, &retry_list);
@@ -1642,7 +1658,7 @@ static void skhpb_delayed_rsp_work_handler(struct work_struct *work)
 	SKHPB_DRIVER_D("rsp_work enter");
 
 	while (1) {
-		if(hpb->hba->clk_gating.is_suspended) {
+		if (skhpb_pm_in_progress(hpb)) {
 			SKHPB_DRIVER_D("rsp_work break");
 			break;
 		}
