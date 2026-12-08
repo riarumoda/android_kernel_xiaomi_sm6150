@@ -1101,6 +1101,38 @@ bool dc_set_backlight(struct dsi_panel *panel, u32 bl_lvl)
 	}
 }
 
+static int dsi_panel_send_hbm_off(struct dsi_panel *panel, u32 bl_lvl)
+{
+	struct dsi_display_mode_priv_info *priv_info;
+	struct dsi_cmd_desc *cmds;
+	u32 count;
+	u8 *tx_buf;
+
+	if (!panel->cur_mode || !panel->cur_mode->priv_info)
+		return -EINVAL;
+
+	priv_info = panel->cur_mode->priv_info;
+	if (panel->f4_51_ctrl_flag) {
+		cmds = priv_info->cmd_sets[DSI_CMD_SET_DISP_HBM_OFF].cmds;
+		count = priv_info->cmd_sets[DSI_CMD_SET_DISP_HBM_OFF].count;
+		if (cmds && count >= panel->hbm_off_51_index) {
+			tx_buf = (u8 *)cmds[panel->hbm_off_51_index].msg.tx_buf;
+			if (tx_buf && tx_buf[0] == 0x51) {
+				tx_buf[1] = (bl_lvl >> 8) & 0x07;
+				tx_buf[2] = bl_lvl & 0xff;
+			} else if (tx_buf) {
+				pr_err("tx_buf[0] = 0x%02X, check 0x51 index\n", tx_buf[0]);
+			} else {
+				pr_err("tx_buf is NULL pointer\n");
+			}
+		} else {
+			pr_err("0x51 index(%d) error\n", panel->hbm_off_51_index);
+		}
+	}
+
+	return dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_DISP_HBM_OFF);
+}
+
 int dsi_panel_set_backlight(struct dsi_panel *panel, u32 bl_lvl)
 {
 	int rc = 0;
@@ -1112,8 +1144,23 @@ int dsi_panel_set_backlight(struct dsi_panel *panel, u32 bl_lvl)
 
 	pr_debug("backlight type:%d lvl:%d\n", bl->type, bl_lvl);
 
+	/* Leave HBM when the backlight leaves the HBM range */
+	if (panel->hbm_enabled && !panel->thermal_hbm_disabled &&
+		!panel->hbm_brightness && !panel->fod_hbm_enabled &&
+		!panel->fod_dimlayer_hbm_enabled &&
+		panel->bl_config.bl_max_level &&
+		bl_lvl < panel->bl_config.bl_max_level / 2) {
+		pr_info("backlight %d below hbm range, disable hbm\n", bl_lvl);
+		rc = dsi_panel_send_hbm_off(panel, bl_lvl);
+		panel->skip_dimmingon = STATE_DIM_RESTORE;
+		panel->hbm_enabled = false;
+		panel->hbm_pending = true;
+	}
+
 	/* Apply a deferred HBM request once the backlight enters HBM range */
 	if (panel->hbm_pending && !panel->hbm_enabled &&
+		!panel->thermal_hbm_disabled &&
+		!panel->fod_hbm_enabled && !panel->fod_dimlayer_hbm_enabled &&
 		panel->bl_config.bl_max_level &&
 		bl_lvl >= panel->bl_config.bl_max_level / 2) {
 		pr_info("hbm pending, backlight %d reached hbm range, enable hbm\n",
@@ -5927,25 +5974,7 @@ int panel_disp_param_send_lock(struct dsi_panel *panel, int param)
 		pr_info("hbm off\n");
 		panel->hbm_pending = false;
 		if (!panel->fod_hbm_enabled) {
-			if (panel->f4_51_ctrl_flag) {
-				cmds = priv_info->cmd_sets[DSI_CMD_SET_DISP_HBM_OFF].cmds;
-				count = priv_info->cmd_sets[DSI_CMD_SET_DISP_HBM_OFF].count;
-				if (cmds && count >= panel->hbm_off_51_index) {
-					tx_buf = (u8 *)cmds[panel->hbm_off_51_index].msg.tx_buf;
-					if (tx_buf && tx_buf[0] == 0x51) {
-						tx_buf[1] = (panel->last_bl_lvl >> 8) & 0x07;
-						tx_buf[2] = panel->last_bl_lvl & 0xff;
-					}else {
-						if (tx_buf)
-							pr_err("tx_buf[0] = 0x%02X, check 0x51 index\n", tx_buf[0]);
-						else
-							pr_err("tx_buf is NULL pointer\n");
-					}
-				}else{
-					pr_err("0x51 index(%d) error\n", panel->hbm_off_51_index);
-				}
-			}
-			rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_DISP_HBM_OFF);
+			rc = dsi_panel_send_hbm_off(panel, panel->last_bl_lvl);
 			panel->skip_dimmingon = STATE_DIM_RESTORE;
 		}
 		if (is_thermal_call) {
