@@ -580,12 +580,19 @@ static int hwconf_debugfs_get(void *data, u64 *val)
 #if defined(DEBUG)
 	char *s;
 
-	s = cJSON_Print(info_manager->hw_config);
-	pr_debug("hw_config:\n%s\n", s);
-	kfree(s);
-	s = cJSON_Print(info_manager->hw_monitor);
-	pr_debug("hw_monitor:\n%s\n", s);
-	kfree(s);
+	if (info_manager) {
+		mutex_lock(&hwconf_lock);
+		s = cJSON_Print(info_manager->hw_config);
+		mutex_unlock(&hwconf_lock);
+		pr_debug("hw_config:\n%s\n", s);
+		kfree(s);
+
+		mutex_lock(&hwconf_lock);
+		s = cJSON_Print(info_manager->hw_monitor);
+		mutex_unlock(&hwconf_lock);
+		pr_debug("hw_monitor:\n%s\n", s);
+		kfree(s);
+	}
 #endif
 	*val = 0;
 	return 0;
