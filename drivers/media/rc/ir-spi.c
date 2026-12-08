@@ -166,7 +166,8 @@ static ssize_t ir_spi_raw_write(struct file *file,
 
 	mutex_lock(&idata->raw_lock);
 
-	if (idata->raw_len && (idata->raw_len != length)) {
+	if (length > IR_SPI_RAW_BUFSIZE ||
+	    (idata->raw_len && (idata->raw_len != length))) {
 		ret = -EINVAL;
 		goto out_unlock;
 	}
@@ -281,6 +282,11 @@ static long ir_spi_raw_ioctl(struct file *file, unsigned int cmd,
 		return ret;
 
 	mutex_lock(&idata->raw_lock);
+
+	if (p > IR_SPI_RAW_BUFSIZE) {
+		ret = -EINVAL;
+		goto out_unlock;
+	}
 
 	/* same length as the current value */
 	if (idata->raw_len == p) {
