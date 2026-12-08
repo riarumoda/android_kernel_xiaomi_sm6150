@@ -132,10 +132,12 @@ static ssize_t powerup_reason_show(struct kobject *kobj,
 	if (((pu_reason & BIT(PU_REASON_EVENT_HWRST))
 		&& qpnp_pon_is_ps_hold_reset()) ||
 		(pu_reason & BIT(PU_REASON_EVENT_WARMRST))) {
+		unsigned long rr;
+
 		reset_reason = pu_reason >> 16;
+		rr = reset_reason;
 		reset_reason_index =
-		find_first_bit((unsigned long *)&reset_reason,
-				sizeof(reset_reason)*BITS_PER_BYTE);
+		find_first_bit(&rr, sizeof(reset_reason)*BITS_PER_BYTE);
 		if (reset_reason_index < RS_REASON_MAX
 			&& reset_reason_index >= 0) {
 			if (reset_reason_index == RS_REASON_EVENT_FASTBOOT)
