@@ -45,6 +45,7 @@ struct hw_info_manager {
 struct hw_info_manager *info_manager;
 static RAW_NOTIFIER_HEAD(hw_mon_notifier_list);
 static DEFINE_MUTEX(hw_mon_notifier_lock);
+static DEFINE_MUTEX(hwconf_lock);
 
 #define INIT_KEY "0123456789"
 char crypto_key[32] = INIT_KEY;
@@ -70,13 +71,17 @@ int add_hw_component_info(char *component_name, char *key, char *value)
 		return -EINVAL;
 	}
 
+	mutex_lock(&hwconf_lock);
 	component = cJSON_GetObjectItem(info_manager->hw_config,
 					component_name);
-	if (!component)
+	if (!component) {
+		mutex_unlock(&hwconf_lock);
 		return -EINVAL;
+	}
 
 	if (cJSON_HasObjectItem(component, key)) {
 		pr_err("%s is added in %s already\n", key, component_name);
+		mutex_unlock(&hwconf_lock);
 		return -EINVAL;
 	}
 
@@ -90,6 +95,7 @@ int add_hw_component_info(char *component_name, char *key, char *value)
 	}
 #endif
 
+	mutex_unlock(&hwconf_lock);
 	return 0;
 }
 EXPORT_SYMBOL(add_hw_component_info);
@@ -103,10 +109,12 @@ int register_hw_component_info(char *component_name)
 		return -EINVAL;
 	}
 
+	mutex_lock(&hwconf_lock);
 	component = cJSON_GetObjectItem(info_manager->hw_config,
 					component_name);
 	if (component) {
 		pr_err("%s is registered already\n", component_name);
+		mutex_unlock(&hwconf_lock);
 		return -EINVAL;
 	}
 
@@ -122,6 +130,7 @@ int register_hw_component_info(char *component_name)
 	}
 #endif
 
+	mutex_unlock(&hwconf_lock);
 	return 0;
 }
 EXPORT_SYMBOL(register_hw_component_info);
@@ -135,15 +144,19 @@ int unregister_hw_component_info(char *component_name)
 		return -EINVAL;
 	}
 
+	mutex_lock(&hwconf_lock);
 	component = cJSON_GetObjectItem(info_manager->hw_config,
 					component_name);
-	if (!component)
+	if (!component) {
+		mutex_unlock(&hwconf_lock);
 		return -EINVAL;
+	}
 
 	component = cJSON_DetachItemFromObject(info_manager->hw_config,
 					       component_name);
 	cJSON_Delete(component);
 
+	mutex_unlock(&hwconf_lock);
 	return 0;
 }
 EXPORT_SYMBOL(unregister_hw_component_info);
@@ -157,15 +170,18 @@ int update_hw_monitor_info(char *component_name, char *mon_key, char *mon_value)
 		return -EINVAL;
 	}
 
+	mutex_lock(&hwconf_lock);
 	component = cJSON_GetObjectItem(info_manager->hw_monitor,
 					component_name);
 	if (!component) {
 		pr_err("No component %s\n", component_name);
+		mutex_unlock(&hwconf_lock);
 		return -EINVAL;
 	}
 
 	if (!cJSON_HasObjectItem(component, mon_key)) {
 		pr_err("No key %s\n", mon_key);
+		mutex_unlock(&hwconf_lock);
 		return -EINVAL;
 	}
 
@@ -180,6 +196,7 @@ int update_hw_monitor_info(char *component_name, char *mon_key, char *mon_value)
 	}
 #endif
 
+	mutex_unlock(&hwconf_lock);
 	return 0;
 }
 EXPORT_SYMBOL(update_hw_monitor_info);
@@ -193,13 +210,17 @@ int add_hw_monitor_info(char *component_name, char *mon_key, char *mon_value)
 		return -EINVAL;
 	}
 
+	mutex_lock(&hwconf_lock);
 	component = cJSON_GetObjectItem(info_manager->hw_monitor,
 					component_name);
-	if (!component)
+	if (!component) {
+		mutex_unlock(&hwconf_lock);
 		return -EINVAL;
+	}
 
 	if (cJSON_HasObjectItem(component, mon_key)) {
 		pr_err("%s is added in %s already\n", mon_key, component_name);
+		mutex_unlock(&hwconf_lock);
 		return -EINVAL;
 	}
 
@@ -213,6 +234,7 @@ int add_hw_monitor_info(char *component_name, char *mon_key, char *mon_value)
 	}
 #endif
 
+	mutex_unlock(&hwconf_lock);
 	return 0;
 }
 EXPORT_SYMBOL(add_hw_monitor_info);
@@ -226,10 +248,12 @@ int register_hw_monitor_info(char *component_name)
 		return -EINVAL;
 	}
 
+	mutex_lock(&hwconf_lock);
 	component = cJSON_GetObjectItem(info_manager->hw_monitor,
 					component_name);
 	if (component) {
 		pr_err("%s is registered already\n", component_name);
+		mutex_unlock(&hwconf_lock);
 		return -EINVAL;
 	}
 
@@ -245,6 +269,7 @@ int register_hw_monitor_info(char *component_name)
 	}
 #endif
 
+	mutex_unlock(&hwconf_lock);
 	return 0;
 }
 EXPORT_SYMBOL(register_hw_monitor_info);
@@ -258,15 +283,19 @@ int unregister_hw_monitor_info(char *component_name)
 		return -EINVAL;
 	}
 
+	mutex_lock(&hwconf_lock);
 	component = cJSON_GetObjectItem(info_manager->hw_monitor,
 					component_name);
-	if (!component)
+	if (!component) {
+		mutex_unlock(&hwconf_lock);
 		return -EINVAL;
+	}
 
 	component = cJSON_DetachItemFromObject(info_manager->hw_monitor,
 					       component_name);
 	cJSON_Delete(component);
 
+	mutex_unlock(&hwconf_lock);
 	return 0;
 }
 EXPORT_SYMBOL(unregister_hw_monitor_info);
@@ -407,7 +436,9 @@ static ssize_t hw_info_show(struct kobject *kobj,
 	if (!info_manager || !info_manager->hw_config)
 		return 0;
 
+	mutex_lock(&hwconf_lock);
 	src = cJSON_Print(info_manager->hw_config);
+	mutex_unlock(&hwconf_lock);
 	if (!src)
 		return 0;
 
@@ -521,7 +552,9 @@ static ssize_t hw_mon_show(struct kobject *kobj,
 	if (!info_manager || !info_manager->hw_monitor)
 		return 0;
 
+	mutex_lock(&hwconf_lock);
 	json = cJSON_Print(info_manager->hw_monitor);
+	mutex_unlock(&hwconf_lock);
 	if (!json)
 		return 0;
 	ret = scnprintf(buf, PAGE_SIZE, "%s\n", json);
