@@ -278,6 +278,36 @@ static ssize_t doze_brightness_show(struct device *device,
 			dev->doze_brightness);
 }
 
+static ssize_t doze_brightness_store(struct device *device,
+			   struct device_attribute *attr,
+			   const char *buf, size_t count)
+{
+	struct drm_connector *connector = to_drm_connector(device);
+	int doze_brightness;
+	int ret;
+
+	ret = kstrtoint(buf, 0, &doze_brightness);
+	if (ret)
+		return ret;
+
+	if (doze_brightness < 0)
+		return -EINVAL;
+
+	/*
+	 * Modern MIUI userspace (mi_disp ABI) uses
+	 * 0 = DOZE_TO_NORMAL, 1 = HBM, 2 = LBM, while sweet's
+	 * internal enum uses 3 for TO_NORMAL and 0 for invalid.
+	 */
+	if (doze_brightness == 0)
+		doze_brightness = DOZE_BRIGHTNESS_TO_NORMAL;
+	else if (doze_brightness > DOZE_BRIGHTNESS_LBM)
+		doze_brightness = DOZE_BRIGHTNESS_INVALID;
+
+	ret = dsi_bridge_disp_set_doze_backlight(connector, doze_brightness);
+
+	return ret ? ret : count;
+}
+
 static ssize_t doze_backlight_store(struct device *device,
 			   struct device_attribute *attr,
 			   const char *buf, size_t count)
@@ -496,7 +526,7 @@ static DEVICE_ATTR_RO(dpms);
 static DEVICE_ATTR_RO(modes);
 static DEVICE_ATTR_RO(panel_info);
 static DEVICE_ATTR_RW(disp_param);
-static DEVICE_ATTR_RO(doze_brightness);
+static DEVICE_ATTR_RW(doze_brightness);
 static DEVICE_ATTR_RW(dim_layer_enable);
 static DEVICE_ATTR(dim_alpha, S_IRUGO|S_IWUSR, NULL, xm_fod_dim_layer_alpha_store);
 static DEVICE_ATTR_RW(doze_backlight);

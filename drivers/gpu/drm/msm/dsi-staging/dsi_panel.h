@@ -307,6 +307,7 @@ struct dsi_panel {
 	bool fod_skip_flag; /* optimize to skip nolp command */
 	bool in_aod; /* set  DISPPARAM_DOZE_BRIGHTNESS_HBM/LBM only in AOD */
 	int doze_brightness;
+	int pending_doze_brightness; /* deferred until LP1/LP2 or panel ready */
 	bool doze_enabled;
 	bool doze_mode_set;
 	enum dsi_doze_mode_type doze_mode;

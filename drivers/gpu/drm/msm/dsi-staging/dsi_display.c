@@ -1361,11 +1361,15 @@ int dsi_display_set_power(struct drm_connector *connector,
 		msm_drm_notifier_call_chain(MSM_DRM_EARLY_EVENT_BLANK, &g_notify_data);
 		rc = dsi_panel_set_lp1(display->panel);
 		msm_drm_notifier_call_chain(MSM_DRM_EVENT_BLANK, &g_notify_data);
+		if (!rc)
+			dsi_panel_apply_pending_doze(display);
 		break;
 	case SDE_MODE_DPMS_LP2:
 		msm_drm_notifier_call_chain(MSM_DRM_EARLY_EVENT_BLANK, &g_notify_data);
 		rc = dsi_panel_set_lp2(display->panel);
 		msm_drm_notifier_call_chain(MSM_DRM_EVENT_BLANK, &g_notify_data);
+		if (!rc)
+			dsi_panel_apply_pending_doze(display);
 		break;
 	case SDE_MODE_DPMS_ON:
 		if (display->panel->power_mode == SDE_MODE_DPMS_LP1 ||
@@ -1375,9 +1379,15 @@ int dsi_display_set_power(struct drm_connector *connector,
 			rc = dsi_panel_set_nolp(display->panel);
 			msm_drm_notifier_call_chain(MSM_DRM_EVENT_BLANK, &g_notify_data);
 		}
+		mutex_lock(&display->panel->panel_lock);
+		display->panel->pending_doze_brightness = DOZE_BRIGHTNESS_INVALID;
+		mutex_unlock(&display->panel->panel_lock);
 		break;
 	case SDE_MODE_DPMS_OFF:
 	default:
+		mutex_lock(&display->panel->panel_lock);
+		display->panel->pending_doze_brightness = DOZE_BRIGHTNESS_INVALID;
+		mutex_unlock(&display->panel->panel_lock);
 		return rc;
 	}
 

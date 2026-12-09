@@ -970,7 +970,9 @@ int dsi_panel_set_doze_backlight(struct dsi_display *display)
 	mutex_lock(&panel->panel_lock);
 
 	if (!dsi_panel_initialized(panel)) {
-		pr_info("[%s] set doze backlight before panel initialized!\n", dsi_display->name);
+		panel->pending_doze_brightness = drm_dev->doze_brightness;
+		pr_info("[%s] set doze backlight before panel initialized, defer to %d\n",
+				dsi_display->name, drm_dev->doze_brightness);
 		goto error;
 	}
 
@@ -992,7 +994,8 @@ int dsi_panel_set_doze_backlight(struct dsi_display *display)
 	if (drm_dev && ((panel->oled_panel_video_mode && drm_dev->doze_state == MSM_DRM_BLANK_UNBLANK)
 		||drm_dev->doze_state == MSM_DRM_BLANK_LP1 || drm_dev->doze_state == MSM_DRM_BLANK_LP2)) {
 		if (panel->fod_hbm_enabled || panel->fod_dimlayer_hbm_enabled || panel->fod_backlight_flag) {
-			pr_info("%s FOD HBM open, skip set doze backlight at: [hbm=%d][dimlayer_fod=%d][fod_bl=%d]\n", __func__,
+			panel->pending_doze_brightness = drm_dev->doze_brightness;
+			pr_info("%s FOD HBM open, defer doze backlight at: [hbm=%d][dimlayer_fod=%d][fod_bl=%d]\n", __func__,
 			panel->fod_hbm_enabled, panel->fod_dimlayer_hbm_enabled, panel->fod_backlight_flag);
 			goto error;
 		}
@@ -1017,6 +1020,11 @@ int dsi_panel_set_doze_backlight(struct dsi_display *display)
 			drm_dev->doze_brightness = DOZE_BRIGHTNESS_INVALID;
 			pr_info("In %s the doze_brightness value:%u\n", __func__, drm_dev->doze_brightness);
 		}
+		panel->pending_doze_brightness = DOZE_BRIGHTNESS_INVALID;
+	} else {
+		panel->pending_doze_brightness = drm_dev->doze_brightness;
+		pr_info("[%s] not in doze state now, defer doze brightness %d\n",
+				__func__, drm_dev->doze_brightness);
 	}
 
 	panel->doze_brightness = drm_dev->doze_brightness;
@@ -1025,6 +1033,31 @@ error:
 	mutex_unlock(&panel->panel_lock);
 
 	return rc;
+}
+
+void dsi_panel_apply_pending_doze(struct dsi_display *display)
+{
+	struct dsi_panel *panel = NULL;
+	struct drm_device *drm_dev = NULL;
+	int pending;
+
+	if (!display || !display->panel || !display->drm_dev)
+		return;
+
+	panel = display->panel;
+	drm_dev = display->drm_dev;
+
+	mutex_lock(&panel->panel_lock);
+	pending = panel->pending_doze_brightness;
+	panel->pending_doze_brightness = DOZE_BRIGHTNESS_INVALID;
+	mutex_unlock(&panel->panel_lock);
+
+	if (pending == DOZE_BRIGHTNESS_INVALID)
+		return;
+
+	pr_info("[%s] apply pending doze brightness %d\n", __func__, pending);
+	drm_dev->doze_brightness = pending;
+	dsi_panel_set_doze_backlight(display);
 }
 
 ssize_t dsi_panel_get_doze_backlight(struct dsi_display *display, char *buf)

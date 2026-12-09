@@ -620,6 +620,8 @@ int dsi_display_set_backlight(struct drm_connector *connector,
 
 int dsi_panel_set_doze_backlight(struct dsi_display *display);
 
+void dsi_panel_apply_pending_doze(struct dsi_display *display);
+
 ssize_t dsi_panel_get_doze_backlight(struct dsi_display *display, char *buf);
 
 /**
