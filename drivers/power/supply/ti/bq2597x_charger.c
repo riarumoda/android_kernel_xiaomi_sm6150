@@ -2519,11 +2519,20 @@ static int bq2597x_suspend(struct device *dev)
 	struct i2c_client *client = to_i2c_client(dev);
 	struct bq2597x *bq = i2c_get_clientdata(client);
 
+	cancel_delayed_work_sync(&bq->monitor_work);
+	bq2597x_enable_adc(bq, false);
+	/* Clear any alarm/fault IRQ triggered by disabling ADC while discharging
+	 * before marking resume_completed=false, otherwise bq2597x_charger_interrupt()
+	 * latches irq_waiting=true and bq2597x_suspend_noirq() aborts deep sleep (-EBUSY). */
+	bq2597x_check_alarm_status(bq);
+	bq2597x_check_fault_status(bq);
+	if (client->irq)
+		synchronize_irq(client->irq);
+
 	mutex_lock(&bq->irq_complete);
 	bq->resume_completed = false;
+	bq->irq_waiting = false;
 	mutex_unlock(&bq->irq_complete);
-	bq2597x_enable_adc(bq, false);
-	cancel_delayed_work_sync(&bq->monitor_work);
 	bq_err("Suspend successfully!");
 
 	return 0;
