@@ -19,6 +19,8 @@
 #include <linux/gpio.h>
 #include <linux/of_gpio.h>
 #include <linux/pwm.h>
+#include <linux/workqueue.h>
+#include <linux/jiffies.h>
 #include <video/mipi_display.h>
 
 #include "dsi_panel.h"
@@ -478,6 +480,12 @@ static int dsi_panel_power_on(struct dsi_panel *panel)
 		pr_err("[%s] failed to enable vregs, rc=%d\n", panel->name, rc);
 		goto exit;
 	}
+	/*
+	 * Give the K6 panel supplies time to settle before releasing reset
+	 * and sending the first DCS commands (matches sweet-r-oss sequencing).
+	 */
+	mdelay(12);
+
 
 	rc = dsi_panel_set_pinctrl_state(panel, true);
 	if (rc) {
@@ -538,6 +546,7 @@ static int dsi_panel_power_off(struct dsi_panel *panel)
 		pr_err("[%s] failed set pinctrl state, rc=%d\n", panel->name,
 		       rc);
 	}
+	/* Let the panel finish power-down before cutting the rails. */
 	mdelay(20);
 
 	if(panel->is_tddi_flag) {
@@ -915,6 +924,8 @@ int dsi_panel_set_doze_status(struct dsi_panel *panel, bool status)
 		goto exit;
 
 	panel->doze_enabled = status;
+	if (status && dsi_panel_is_type_oled(panel))
+		panel->in_aod = true;
 	rc = __dsi_panel_update_doze(panel);
 
 exit:
@@ -1176,6 +1187,18 @@ int dsi_panel_set_backlight(struct dsi_panel *panel, u32 bl_lvl)
 		return 0;
 
 	pr_debug("backlight type:%d lvl:%d\n", bl->type, bl_lvl);
+
+	if (bl_lvl)
+		panel->aod_saved_bl_lvl = bl_lvl;
+
+	/*
+	 * While in AOD (LP1/LP2), the doze command owns DBV. Skip non-zero
+	 * backlight writes and restore last_bl_lvl after NOLP resumes video.
+	 */
+	if (panel->in_aod && bl_lvl) {
+		pr_debug("in aod, skip set backlight: %d\n", bl_lvl);
+		return 0;
+	}
 
 	/* Leave HBM when the backlight leaves the HBM range */
 	if (panel->hbm_enabled && !panel->thermal_hbm_disabled &&
@@ -4194,19 +4217,31 @@ static void panelon_dimming_enable_delayed_work(struct work_struct *work)
 	}
 }
 
+#define NOLP_BL_DELAY_MS	30
+
 static void nolp_backlight_delayed_work(struct work_struct *work)
 {
-	struct dsi_panel *panel = container_of(work,
-				struct dsi_panel, nolp_bl_delay_work.work);
+	struct dsi_panel *panel = container_of(work, struct dsi_panel,
+					       nolp_bl_delay_work.work);
 
+	mutex_lock(&panel->panel_lock);
 	panel->in_aod = false;
-	if (panel->last_bl_lvl != 0) {
+
+	if (panel->panel_initialized && panel->aod_saved_bl_lvl) {
+		pr_debug("restore backlight level %u\n", panel->aod_saved_bl_lvl);
+		if (panel->dc_enable && panel->aod_saved_bl_lvl < panel->dc_threshold)
+			dc_set_backlight(panel, panel->aod_saved_bl_lvl);
+		else
+			dsi_panel_set_backlight(panel, panel->aod_saved_bl_lvl);
+	} else if (panel->last_bl_lvl != 0) {
 		if (panel->dc_enable && panel->last_bl_lvl < panel->dc_threshold)
 			dc_set_backlight(panel, panel->last_bl_lvl);
 		else
 			dsi_panel_set_backlight(panel, panel->last_bl_lvl);
 		pr_info("%s: set brightness = %d\n", __func__, panel->last_bl_lvl);
 	}
+
+	mutex_unlock(&panel->panel_lock);
 }
 
 #define XY_COORDINATE_NUM    2
@@ -4509,6 +4544,8 @@ struct dsi_panel *dsi_panel_get(struct device *parent,
 	panel->doze_mode = DSI_DOZE_LPM;
 	panel->doze_enabled = false;
 	panel->doze_mode_set = false;
+	INIT_DELAYED_WORK(&panel->nolp_bl_delay_work,
+			  nolp_backlight_delayed_work);
 
 	rc = dsi_panel_parse_mi_config(panel, of_node);
 	if (rc)
@@ -5412,7 +5449,7 @@ int dsi_panel_set_nolp(struct dsi_panel *panel)
 	struct dsi_cmd_desc *cmds = NULL;
 	struct dsi_display_mode_priv_info *priv_info = panel->cur_mode->priv_info;
 	u8 *tx_buf;
-
+	bool restore_backlight = false;
 	if (!panel) {
 		pr_err("invalid params\n");
 		return -EINVAL;
@@ -5465,7 +5502,17 @@ int dsi_panel_set_nolp(struct dsi_panel *panel)
 		rc = dsi_panel_set_backlight(panel, panel->last_bl_lvl);
 	}
 
+	rc = dsi_panel_set_doze_status(panel, false);
+	if (rc)
+		pr_err("unable to set doze off\n");
+
+	restore_backlight = panel->in_aod && panel->aod_saved_bl_lvl;
 	mutex_unlock(&panel->panel_lock);
+
+	if (restore_backlight)
+		schedule_delayed_work(&panel->nolp_bl_delay_work,
+				      msecs_to_jiffies(NOLP_BL_DELAY_MS));
+
 	return rc;
 }
 
@@ -6604,6 +6651,9 @@ int dsi_panel_enable(struct dsi_panel *panel)
 	if (panel->hbm_mode)
 		dsi_panel_apply_hbm_mode(panel);
 
+	cancel_delayed_work_sync(&panel->nolp_bl_delay_work);
+	panel->in_aod = false;
+
 	mutex_lock(&panel->panel_lock);
 
 	rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_ON);
@@ -6725,6 +6775,9 @@ int dsi_panel_disable(struct dsi_panel *panel)
 		pr_err("invalid params\n");
 		return -EINVAL;
 	}
+
+	cancel_delayed_work_sync(&panel->nolp_bl_delay_work);
+	panel->in_aod = false;
 
 	mutex_lock(&panel->panel_lock);
 

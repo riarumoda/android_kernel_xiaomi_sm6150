@@ -21,6 +21,7 @@
 #include <linux/bitops.h>
 #include <linux/errno.h>
 #include <linux/backlight.h>
+#include <linux/workqueue.h>
 #include <drm/drm_panel.h>
 #include <drm/msm_drm.h>
 
@@ -306,6 +307,7 @@ struct dsi_panel {
 	u32 fod_target_backlight;
 	bool fod_skip_flag; /* optimize to skip nolp command */
 	bool in_aod; /* set  DISPPARAM_DOZE_BRIGHTNESS_HBM/LBM only in AOD */
+	u32 aod_saved_bl_lvl;
 	int doze_brightness;
 	int pending_doze_brightness; /* deferred until LP1/LP2 or panel ready */
 	bool doze_enabled;
