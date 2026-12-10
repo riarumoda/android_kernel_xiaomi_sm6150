@@ -1478,7 +1478,7 @@ unsigned long nswap_reclaim_page_list(struct list_head *page_list,
 			nr_scan++;
 		list_del(&page->lru);
 		dec_node_page_state(page, NR_ISOLATED_ANON +
-				page_is_file_lru(page));
+				page_is_file_cache(page));
 		putback_lru_page(page);
 	}
 
