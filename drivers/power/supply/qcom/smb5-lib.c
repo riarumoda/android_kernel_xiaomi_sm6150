@@ -1431,6 +1431,12 @@ static const struct apsd_result *smblib_update_usb_type(struct smb_charger *chg)
 		}
 	}
 
+	if (chg->real_charger_type == POWER_SUPPLY_TYPE_USB ||
+			chg->real_charger_type == POWER_SUPPLY_TYPE_USB_CDP)
+		chg->usb_psy_desc.type = chg->real_charger_type;
+	else
+		chg->usb_psy_desc.type = POWER_SUPPLY_TYPE_USB_PD;
+
 	smblib_dbg(chg, PR_MISC, "APSD=%s PD=%d QC3P5=%d\n",
 			apsd_result->name, chg->pd_active, chg->qc3p5_detected);
 	return apsd_result;
@@ -10232,11 +10238,14 @@ static ssize_t mmi_charging_enable_show(struct device *dev,
 static ssize_t mmi_charging_enable_store(struct device *dev,
 		struct device_attribute *attr, const char *buf, size_t count)
 {
-	int val;
+	int val, new_val;
 
 	if (kstrtoint(buf, 10, &val) == 0) {
-		oplus_mmi_charging_enable = !!val;
-		oplus_vote_chg_stop("OPLUS_MMI_VOTER", !oplus_mmi_charging_enable);
+		new_val = !!val;
+		if (new_val != oplus_mmi_charging_enable) {
+			oplus_mmi_charging_enable = new_val;
+			oplus_vote_chg_stop("OPLUS_MMI_VOTER", !oplus_mmi_charging_enable);
+		}
 	}
 	return count;
 }
@@ -10252,11 +10261,14 @@ static ssize_t stop_charging_enable_show(struct device *dev,
 static ssize_t stop_charging_enable_store(struct device *dev,
 		struct device_attribute *attr, const char *buf, size_t count)
 {
-	int val;
+	int val, new_val;
 
 	if (kstrtoint(buf, 10, &val) == 0) {
-		oplus_stop_charging_enable = !!val;
-		oplus_vote_chg_stop("OPLUS_STOP_VOTER", !!oplus_stop_charging_enable);
+		new_val = !!val;
+		if (new_val != oplus_stop_charging_enable) {
+			oplus_stop_charging_enable = new_val;
+			oplus_vote_chg_stop("OPLUS_STOP_VOTER", !!oplus_stop_charging_enable);
+		}
 	}
 	return count;
 }
@@ -10274,7 +10286,7 @@ static ssize_t cool_down_store(struct device *dev,
 {
 	int val;
 
-	if (kstrtoint(buf, 10, &val) == 0 && val >= 0) {
+	if (kstrtoint(buf, 10, &val) == 0 && val >= 0 && val != oplus_cool_down) {
 		struct votable *fcc = find_votable("FCC");
 
 		oplus_cool_down = val;
@@ -10288,7 +10300,6 @@ static ssize_t cool_down_store(struct device *dev,
 				vote(fcc, "OPLUS_COOLDOWN_VOTER", true, ua);
 			}
 		}
-		oplus_notify_batt_psy();
 	}
 	return count;
 }
@@ -10305,7 +10316,7 @@ static ssize_t bcc_current_store(struct device *dev,
 {
 	int val;
 
-	if (kstrtoint(buf, 10, &val) == 0 && val >= 0) {
+	if (kstrtoint(buf, 10, &val) == 0 && val >= 0 && val != oplus_bcc_current) {
 		struct votable *fcc = find_votable("FCC");
 
 		oplus_bcc_current = val;
@@ -10317,7 +10328,6 @@ static ssize_t bcc_current_store(struct device *dev,
 				vote(fcc, "OPLUS_BCC_VOTER", true, ua);
 			}
 		}
-		oplus_notify_batt_psy();
 	}
 	return count;
 }
