@@ -5568,7 +5568,6 @@ enqueue_task_fair(struct rq *rq, struct task_struct *p, int flags)
 #elif  CONFIG_UCLAMP_TASK
 				(uclamp_latency_sensitive(p) > 0) : 0;
 #endif
-	int idle_h_nr_running = idle_policy(p->policy);
 
 #ifdef CONFIG_SCHED_WALT
 	p->misfit = !task_fits_max(p, rq->cpu);
@@ -8528,9 +8527,9 @@ static int find_energy_efficient_cpu(struct sched_domain *sd,
 
 	bool prefer_high_cap = schedtune_prefer_high_cap(p);
 #ifdef CONFIG_SCHED_TUNE
-	int boosted = (schedtune_task_boost(p) > 0 || per_task_boost(p) > 0);
+	int boosted = (schedtune_task_boost(p) > 0);
 #elif  CONFIG_UCLAMP_TASK
-	int boosted = (uclamp_boosted(p) > 0 || per_task_boost(p) > 0);
+	int boosted = (uclamp_boosted(p) > 0);
 #endif
 	fbt_env.fastpath = 0;
 
