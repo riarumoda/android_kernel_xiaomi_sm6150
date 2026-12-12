@@ -315,9 +315,12 @@ static int goodix_check_update(struct goodix_ts_device *dev,
 			return 0;
 		}
 
-		/* Never downgrade the IC to the firmware bundled here. */
+		/* Never downgrade the IC to the firmware bundled here.
+		 * Its own firmware means this is not the panel we ship for.
+		 */
 		if (ret > 0) {
 			ts_info("FW on IC is newer, skip update");
+			dev->aftermarket_panel = true;
 			return 0;
 		}
 	} /* else invalid firmware, update firmware */
