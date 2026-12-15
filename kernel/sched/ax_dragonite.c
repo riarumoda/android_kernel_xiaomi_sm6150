@@ -6,6 +6,7 @@
 
 #include <linux/ctype.h>
 #include <linux/cpumask.h>
+#include <linux/cpuset.h>
 #include <linux/fs.h>
 #include <linux/init.h>
 #include <linux/kernel.h>
@@ -282,38 +283,65 @@ static bool ax_named_task_match(struct task_struct *p, const char *name)
 	return !strcmp(p->comm, name);
 }
 
-static void ax_named_apply_existing(const char *name,
-				    const struct cpumask *mask)
+static struct task_struct **ax_named_snapshot(const char *name, int *count)
 {
 	struct task_struct *g, *p;
 	struct task_struct **tasks;
-	int count = 0, i = 0, j;
+	int i = 0, n = 0;
+
+	*count = 0;
 
 	rcu_read_lock();
 	do_each_thread(g, p) {
 		if (ax_named_task_match(p, name))
-			count++;
+			n++;
 	} while_each_thread(g, p);
 	rcu_read_unlock();
 
-	if (!count)
-		return;
+	if (!n)
+		return NULL;
 
-	tasks = kcalloc(count, sizeof(*tasks), GFP_KERNEL);
+	tasks = kcalloc(n, sizeof(*tasks), GFP_KERNEL);
 	if (!tasks)
-		return;
+		return NULL;
 
 	rcu_read_lock();
 	do_each_thread(g, p) {
-		if (i < count && ax_named_task_match(p, name)) {
+		if (i < n && ax_named_task_match(p, name)) {
 			get_task_struct(p);
 			tasks[i++] = p;
 		}
 	} while_each_thread(g, p);
 	rcu_read_unlock();
 
-	for (j = 0; j < i; j++) {
+	*count = i;
+	return tasks;
+}
+
+static void ax_named_apply_existing(const char *name,
+				    const struct cpumask *mask)
+{
+	struct task_struct **tasks;
+	int count, j;
+
+	tasks = ax_named_snapshot(name, &count);
+	for (j = 0; j < count; j++) {
 		set_cpus_allowed_ptr(tasks[j], mask);
+		put_task_struct(tasks[j]);
+	}
+	kfree(tasks);
+}
+
+static void ax_named_release_existing(const char *name)
+{
+	struct task_struct **tasks;
+	struct cpumask mask;
+	int count, j;
+
+	tasks = ax_named_snapshot(name, &count);
+	for (j = 0; j < count; j++) {
+		cpuset_cpus_allowed(tasks[j], &mask);
+		set_cpus_allowed_ptr(tasks[j], &mask);
 		put_task_struct(tasks[j]);
 	}
 	kfree(tasks);
@@ -359,6 +387,14 @@ static ssize_t ax_named_write(struct file *file, const char __user *buf,
 		return -EFAULT;
 	kbuf[count] = '\0';
 
+	if (!strcmp(strstrip(kbuf), "disabled")) {
+		spin_lock(&ax_named_lock);
+		rule->enabled = false;
+		spin_unlock(&ax_named_lock);
+		ax_named_release_existing(rule->name);
+		return count;
+	}
+
 	ret = ax_parse_mask(kbuf, &mask);
 	if (ret)
 		return ret;
@@ -383,7 +419,7 @@ static const struct file_operations ax_named_fops = {
 	.llseek		= generic_file_llseek,
 };
 
-void ax_named_thread_affinity_rename(struct task_struct *tsk)
+void ax_named_thread_affinity_apply(struct task_struct *tsk)
 {
 	char comm[TASK_COMM_LEN];
 	struct cpumask mask;
@@ -425,8 +461,10 @@ static int ax_walt_boost_handler(struct ctl_table *table, int write,
 	int ret, len;
 
 	if (!write) {
-		if (*ppos)
+		if (*ppos) {
+			*lenp = 0;
 			return 0;
+		}
 		len = scnprintf(readbuf, sizeof(readbuf), "%d\n",
 				READ_ONCE(ax_last_boost_pid));
 		if (len > *lenp)
