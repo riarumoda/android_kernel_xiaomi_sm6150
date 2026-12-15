@@ -7693,25 +7693,42 @@ static inline bool task_fits_capacity(struct task_struct *p,
 	return capacity * 1024 > uclamp_task_util(p) * margin;
 }
 
+static inline int per_task_boost(struct task_struct *p)
+{
+	if (p->boost_period) {
+		if (sched_clock() > p->boost_expires) {
+			p->boost_period = 0;
+			p->boost_expires = 0;
+			p->boost = 0;
+		}
+	}
+	return p->boost;
+}
+
 static inline bool task_fits_max(struct task_struct *p, int cpu)
 {
 	unsigned long capacity = capacity_orig_of(cpu);
 	unsigned long max_capacity = cpu_rq(cpu)->rd->max_cpu_capacity.val;
+	unsigned long task_boost = per_task_boost(p);
 
 	if (capacity == max_capacity)
 		return true;
 
-	if (is_min_capacity_cpu(cpu) &&
-	    (task_boost_policy(p) == SCHED_BOOST_ON_BIG ||
+	if (is_min_capacity_cpu(cpu)) {
+		if (task_boost_policy(p) == SCHED_BOOST_ON_BIG ||
+		    task_boost > 0 ||
 #ifdef CONFIG_SCHED_TUNE
-	     (schedtune_task_boost(p) > 0 && p->prio <= DEFAULT_PRIO)
+		    (schedtune_task_boost(p) > 0 && p->prio <= DEFAULT_PRIO)
 #elif defined(CONFIG_UCLAMP_TASK)
-	     (uclamp_boosted(p) && p->prio <= DEFAULT_PRIO)
+		    (uclamp_boosted(p) && p->prio <= DEFAULT_PRIO)
 #else
-	     false
+		    false
 #endif
-	    ))
+		    )
+			return false;
+	} else if (task_boost > 1) {
 		return false;
+	}
 
 	return task_fits_capacity(p, capacity, cpu);
 }
@@ -8530,9 +8547,9 @@ static int find_energy_efficient_cpu(struct sched_domain *sd,
 
 	bool prefer_high_cap = schedtune_prefer_high_cap(p);
 #ifdef CONFIG_SCHED_TUNE
-	int boosted = (schedtune_task_boost(p) > 0);
+	int boosted = (schedtune_task_boost(p) > 0 || per_task_boost(p) > 0);
 #elif  CONFIG_UCLAMP_TASK
-	int boosted = (uclamp_boosted(p) > 0);
+	int boosted = (uclamp_boosted(p) > 0 || per_task_boost(p) > 0);
 #endif
 	fbt_env.fastpath = 0;
 

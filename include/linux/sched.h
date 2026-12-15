@@ -274,6 +274,8 @@ extern void io_schedule_finish(int token);
 extern long io_schedule_timeout(long timeout);
 extern void io_schedule(void);
 extern int set_task_boost(int boost, u64 period);
+extern int set_task_boost_task(struct task_struct *p, int boost, u64 period);
+extern void ax_named_thread_affinity_rename(struct task_struct *tsk);
 
 /**
  * struct prev_cputime - snapshot of system and user cputime

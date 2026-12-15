@@ -3866,6 +3866,68 @@ static void kswapd_try_to_sleep(pg_data_t *pgdat, int alloc_order, int reclaim_o
 	finish_wait(&pgdat->kswapd_wait, &wait);
 }
 
+static DEFINE_SPINLOCK(kswapd_pin_lock);
+static struct cpumask kswapd_pin_mask;
+static bool kswapd_pin_custom;
+
+static void kswapd_pin_get_mask(int nid, struct cpumask *mask)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&kswapd_pin_lock, flags);
+	if (kswapd_pin_custom &&
+	    cpumask_intersects(&kswapd_pin_mask, cpu_online_mask))
+		cpumask_copy(mask, &kswapd_pin_mask);
+	else if (!cpumask_empty(cpu_lp_mask))
+		cpumask_copy(mask, cpu_lp_mask);
+	else
+		cpumask_copy(mask, cpumask_of_node(nid));
+	spin_unlock_irqrestore(&kswapd_pin_lock, flags);
+}
+
+int ax_kswapd_pin_set(const struct cpumask *mask)
+{
+	struct cpumask new_mask;
+	int nid, ret = 0;
+
+	if (cpumask_empty(mask) ||
+	    !cpumask_subset(mask, cpu_possible_mask) ||
+	    !cpumask_intersects(mask, cpu_online_mask))
+		return -EINVAL;
+
+	spin_lock_irq(&kswapd_pin_lock);
+	cpumask_copy(&kswapd_pin_mask, mask);
+	cpumask_copy(&new_mask, &kswapd_pin_mask);
+	kswapd_pin_custom = true;
+	spin_unlock_irq(&kswapd_pin_lock);
+
+	for_each_node_state(nid, N_MEMORY) {
+		pg_data_t *pgdat = NODE_DATA(nid);
+
+		if (!pgdat->kswapd)
+			continue;
+		ret = set_cpus_allowed_ptr(pgdat->kswapd, &new_mask);
+		if (ret)
+			break;
+	}
+
+	return ret;
+}
+
+void ax_kswapd_pin_get(struct cpumask *mask)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&kswapd_pin_lock, flags);
+	if (kswapd_pin_custom)
+		cpumask_copy(mask, &kswapd_pin_mask);
+	else if (!cpumask_empty(cpu_lp_mask))
+		cpumask_copy(mask, cpu_lp_mask);
+	else
+		cpumask_copy(mask, cpu_possible_mask);
+	spin_unlock_irqrestore(&kswapd_pin_lock, flags);
+}
+
 /*
  * The background pageout daemon, started as a kernel thread
  * from the init process.
@@ -3885,15 +3947,15 @@ static int kswapd(void *p)
 	unsigned int classzone_idx = MAX_NR_ZONES - 1;
 	pg_data_t *pgdat = (pg_data_t*)p;
 	struct task_struct *tsk = current;
+	struct cpumask cpumask;
 
 	struct reclaim_state reclaim_state = {
 		.reclaimed_slab = 0,
 	};
-	const struct cpumask *cpumask = !cpumask_empty(cpu_lp_mask) ?
-					cpu_lp_mask : cpumask_of_node(pgdat->node_id);
 
-	if (!cpumask_empty(cpumask))
-		set_cpus_allowed_ptr(tsk, cpumask);
+	kswapd_pin_get_mask(pgdat->node_id, &cpumask);
+	if (cpumask_intersects(&cpumask, cpu_online_mask))
+		set_cpus_allowed_ptr(tsk, &cpumask);
 	current->reclaim_state = &reclaim_state;
 
 	/*
@@ -4114,13 +4176,14 @@ static int kswapd_cpu_online(unsigned int cpu)
 
 	for_each_node_state(nid, N_MEMORY) {
 		pg_data_t *pgdat = NODE_DATA(nid);
-		const struct cpumask *mask;
+		struct cpumask mask;
 
-		mask = !cpumask_empty(cpu_lp_mask) ?
-			cpu_lp_mask : cpumask_of_node(pgdat->node_id);
-		if (cpumask_any_and(cpu_online_mask, mask) < nr_cpu_ids)
+		if (!pgdat->kswapd)
+			continue;
+		kswapd_pin_get_mask(nid, &mask);
+		if (cpumask_any_and(cpu_online_mask, &mask) < nr_cpu_ids)
 			/* One of our CPUs online: restore mask */
-			set_cpus_allowed_ptr(pgdat->kswapd, mask);
+			set_cpus_allowed_ptr(pgdat->kswapd, &mask);
 	}
 	return 0;
 }

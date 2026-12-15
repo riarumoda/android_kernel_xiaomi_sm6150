@@ -3251,6 +3251,9 @@ static void __sched_fork(unsigned long clone_flags, struct task_struct *p)
 	p->se.nr_migrations		= 0;
 	p->se.vruntime			= 0;
 	p->last_sleep_ts		= 0;
+	p->boost			= 0;
+	p->boost_period			= 0;
+	p->boost_expires		= 0;
 #ifdef CONFIG_SCHED_BORE
 	sched_fork_bore(p);
 #endif /* CONFIG_SCHED_BORE */
@@ -9135,6 +9138,29 @@ const u32 sched_prio_to_wmult[40] = {
  /*  10 */  39045157,  49367440,  61356676,  76695844,  95443717,
  /*  15 */ 119304647, 148102320, 186737708, 238609294, 286331153,
 };
+
+int set_task_boost_task(struct task_struct *p, int boost, u64 period)
+{
+	if (boost < 0 || boost > 2)
+		return -EINVAL;
+
+	if (boost) {
+		p->boost = boost;
+		p->boost_period = period * 1000 * 1000;
+		p->boost_expires = period ? sched_clock() + p->boost_period : 0;
+	} else {
+		p->boost = 0;
+		p->boost_period = 0;
+		p->boost_expires = 0;
+	}
+
+	return 0;
+}
+
+int set_task_boost(int boost, u64 period)
+{
+	return set_task_boost_task(current, boost, period);
+}
 
 #ifdef CONFIG_SCHED_WALT
 /*
