@@ -1180,6 +1180,48 @@ static void goodix_ts_report_finger(struct input_dev *dev,
 
 	mutex_lock(&ts_dev->report_mutex);
 
+	if (core_data->charger_status) {
+		u32 ghost_mask = 0;
+
+		for (i = 0; i < GOODIX_MAX_TOUCH; i++) {
+			int j, col_cnt = 0, min_y = 0x7fffffff, max_y = -1;
+
+			if (touch_data->coords[i].status != TS_TOUCH)
+				continue;
+			for (j = 0; j < GOODIX_MAX_TOUCH; j++) {
+				int dx, cy;
+
+				if (touch_data->coords[j].status != TS_TOUCH)
+					continue;
+				dx = (int)touch_data->coords[j].x -
+					(int)touch_data->coords[i].x;
+				if (dx < -120 || dx > 120)
+					continue;
+				cy = (int)touch_data->coords[j].y;
+				col_cnt++;
+				if (cy < min_y)
+					min_y = cy;
+				if (cy > max_y)
+					max_y = cy;
+			}
+			if (col_cnt >= 3 && max_y - min_y >= 200)
+				ghost_mask |= 1U << i;
+		}
+		if (ghost_mask) {
+			for (i = 0; i < GOODIX_MAX_TOUCH; i++) {
+				if (!(ghost_mask & (1U << i)))
+					continue;
+				touch_data->coords[i].status =
+					test_bit(i, &core_data->touch_id) ?
+					TS_RELEASE : 0;
+			}
+			touch_num = 0;
+			for (i = 0; i < GOODIX_MAX_TOUCH; i++)
+				if (touch_data->coords[i].status == TS_TOUCH)
+					touch_num++;
+		}
+	}
+
 	if (goodix_ts_fod_event(core_data)) {
 			fp_event_normal = 1;
 	} else {
@@ -1202,6 +1244,13 @@ static void goodix_ts_report_finger(struct input_dev *dev,
 			continue;
 		}
 
+		if (core_data->charger_status &&
+		    test_bit(i, &core_data->touch_id) &&
+		    abs((int)touch_data->coords[i].x - (int)pre_coords[i].x) <= 6 &&
+		    abs((int)touch_data->coords[i].y - (int)pre_coords[i].y) <= 6) {
+			touch_data->coords[i].x = pre_coords[i].x;
+			touch_data->coords[i].y = pre_coords[i].y;
+		}
 		input_mt_slot(dev, i);
 		input_mt_report_slot_state(dev, MT_TOOL_FINGER, true);
 		input_report_abs(dev, ABS_MT_POSITION_X,
