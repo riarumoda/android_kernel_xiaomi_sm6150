@@ -38,6 +38,7 @@ struct exception_table_entry;
 struct seq_operations;
 struct bpf_iter_aux_info;
 struct bpf_local_storage;
+struct bpf_tramp_image;
 struct bpf_local_storage_map;
 struct kobject;
 struct mem_cgroup;
@@ -767,7 +768,7 @@ struct bpf_tramp_progs {
  *      fentry = a set of program to run before calling original function
  *      fexit = a set of program to run after original function
  */
-int arch_prepare_bpf_trampoline(void *image, void *image_end,
+int arch_prepare_bpf_trampoline(struct bpf_tramp_image *tr, void *image, void *image_end,
 				const struct btf_func_model *m, u32 flags,
 				struct bpf_tramp_progs *tprogs,
 				void *orig_call);

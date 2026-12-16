@@ -8,6 +8,7 @@
 #include <linux/filter.h>
 #include <linux/scatterlist.h>
 #include <linux/skbuff.h>
+#include <linux/workqueue.h>
 
 #include <net/sock.h>
 #include <net/tcp.h>
