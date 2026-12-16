@@ -10215,6 +10215,10 @@ static int oplus_stop_charging_enable;
 static int oplus_cool_down;
 static int oplus_bcc_current;
 
+extern int oplus_bypass_chg_enable;
+extern int oplus_bypass_threshold;
+extern int oplus_bypass_active;
+
 static void oplus_notify_batt_psy(void)
 {
 	struct power_supply *batt_psy = power_supply_get_by_name("battery");
@@ -10341,11 +10345,63 @@ static ssize_t bcc_current_store(struct device *dev,
 }
 static DEVICE_ATTR(bcc_current, 0664, bcc_current_show, bcc_current_store);
 
+static ssize_t bypass_chg_enable_show(struct device *dev,
+		struct device_attribute *attr, char *buf)
+{
+	return scnprintf(buf, PAGE_SIZE, "%d\n", oplus_bypass_chg_enable);
+}
+
+static ssize_t bypass_chg_enable_store(struct device *dev,
+		struct device_attribute *attr, const char *buf, size_t count)
+{
+	int val;
+
+	if (kstrtoint(buf, 10, &val) == 0 && val >= 0 && val <= 2) {
+		oplus_bypass_chg_enable = val;
+		if (val == 0)
+			oplus_bypass_active = 0;
+		oplus_notify_batt_psy();
+	}
+	return count;
+}
+static DEVICE_ATTR(bypass_chg_enable, 0664,
+		bypass_chg_enable_show, bypass_chg_enable_store);
+
+static ssize_t bypass_threshold_show(struct device *dev,
+		struct device_attribute *attr, char *buf)
+{
+	return scnprintf(buf, PAGE_SIZE, "%d\n", oplus_bypass_threshold);
+}
+
+static ssize_t bypass_threshold_store(struct device *dev,
+		struct device_attribute *attr, const char *buf, size_t count)
+{
+	int val;
+
+	if (kstrtoint(buf, 10, &val) == 0 && val >= 20 && val <= 100) {
+		oplus_bypass_threshold = val;
+		oplus_notify_batt_psy();
+	}
+	return count;
+}
+static DEVICE_ATTR(bypass_threshold, 0664,
+		bypass_threshold_show, bypass_threshold_store);
+
+static ssize_t bypass_status_show(struct device *dev,
+		struct device_attribute *attr, char *buf)
+{
+	return scnprintf(buf, PAGE_SIZE, "%d\n", oplus_bypass_active);
+}
+static DEVICE_ATTR(bypass_status, 0444, bypass_status_show, NULL);
+
 static struct attribute *oplus_batt_attrs[] = {
 	&dev_attr_mmi_charging_enable.attr,
 	&dev_attr_stop_charging_enable.attr,
 	&dev_attr_cool_down.attr,
 	&dev_attr_bcc_current.attr,
+	&dev_attr_bypass_chg_enable.attr,
+	&dev_attr_bypass_threshold.attr,
+	&dev_attr_bypass_status.attr,
 	NULL,
 };
 

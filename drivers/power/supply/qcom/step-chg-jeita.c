@@ -25,6 +25,16 @@
 #define JEITA_VOTER		"JEITA_VOTER"
 #define DYNAMIC_FV_VOTER	"DYNAMIC_FV_VOTER"
 #define BATT_PROFILE_VOTER	"BATT_PROFILE_VOTER"
+#define OVERCHARGE_VOTER	"OVERCHARGE_VOTER"
+#define BYPASS_CHG_VOTER	"BYPASS_CHG_VOTER"
+
+int oplus_bypass_chg_enable;
+int oplus_bypass_threshold = 80;
+int oplus_bypass_active;
+
+static int charge_limit = 100;
+module_param(charge_limit, int, 0644);
+static bool overcharge_cut;
 
 #define is_between(left, right, value) \
 		(((left) >= (right) && (left) >= (value) \
@@ -847,6 +857,17 @@ static int handle_jeita(struct step_chg_info *chip)
 	if (rc < 0)
 		fcc_ua = 0;
 
+	if (fcc_ua > 0) {
+		if (temp >= 435 && fcc_ua > 600000)
+			fcc_ua = 600000;
+		else if (temp >= 425 && fcc_ua > 1200000)
+			fcc_ua = 1200000;
+		else if (temp >= 415 && fcc_ua > 2200000)
+			fcc_ua = 2200000;
+		else if (temp >= 400 && fcc_ua > 3500000)
+			fcc_ua = 3500000;
+	}
+
 	if (!chip->fcc_votable)
 		chip->fcc_votable = find_votable("FCC");
 	if (!chip->fcc_votable)
@@ -1026,6 +1047,10 @@ static int handle_jeita(struct step_chg_info *chip)
 	}
 
 set_jeita_fv:
+	if (temp >= 435 && (fv_uv == 0 || fv_uv > 4350000))
+		fv_uv = 4350000;
+	else if (fv_uv > 4450000)
+		fv_uv = 4450000;
 	vote(chip->fv_votable, JEITA_VOTER, fv_uv ? true : false, fv_uv);
 
 update_time:
@@ -1066,6 +1091,70 @@ static int handle_battery_insertion(struct step_chg_info *chip)
 	}
 
 	return rc;
+}
+
+static void handle_overcharge_protect(struct step_chg_info *chip)
+{
+	struct votable *chg_disable_votable = find_votable("CHG_DISABLE");
+	struct votable *cp_disable_votable = find_votable("CP_DISABLE");
+	union power_supply_propval prop = {0, };
+	int soc, vbat_uv = 0, limit = charge_limit;
+	bool usb_present;
+
+	usb_present = is_usb_available(chip) &&
+		      power_supply_get_property(chip->usb_psy,
+			      POWER_SUPPLY_PROP_PRESENT, &prop) == 0 &&
+		      prop.intval;
+	if (!usb_present) {
+		overcharge_cut = false;
+		oplus_bypass_active = 0;
+		oplus_bypass_chg_enable = 0;
+		goto apply_vote;
+	}
+
+	if (!is_bms_available(chip) ||
+	    power_supply_get_property(chip->bms_psy,
+		    POWER_SUPPLY_PROP_CAPACITY, &prop) < 0)
+		return;
+	soc = prop.intval;
+
+	if (power_supply_get_property(chip->bms_psy,
+		    POWER_SUPPLY_PROP_VOLTAGE_NOW, &prop) == 0)
+		vbat_uv = prop.intval;
+
+	if (limit < 50 || limit > 100) {
+		overcharge_cut = false;
+	} else {
+		if (soc >= limit || vbat_uv >= 4460000)
+			overcharge_cut = true;
+		else if (overcharge_cut && soc <= (limit - 5) && vbat_uv < 4400000)
+			overcharge_cut = false;
+	}
+
+	if (oplus_bypass_chg_enable > 0) {
+		int thr = oplus_bypass_threshold;
+
+		if (thr < 20)
+			thr = 20;
+		else if (thr > 100)
+			thr = 100;
+		if (soc >= thr)
+			oplus_bypass_active = 1;
+		else if (oplus_bypass_active && soc <= (thr - 2))
+			oplus_bypass_active = 0;
+	} else {
+		oplus_bypass_active = 0;
+	}
+
+apply_vote:
+	if (chg_disable_votable) {
+		vote(chg_disable_votable, OVERCHARGE_VOTER, overcharge_cut, 0);
+		vote(chg_disable_votable, BYPASS_CHG_VOTER, !!oplus_bypass_active, 0);
+	}
+	if (cp_disable_votable) {
+		vote(cp_disable_votable, OVERCHARGE_VOTER, overcharge_cut, 0);
+		vote(cp_disable_votable, BYPASS_CHG_VOTER, !!oplus_bypass_active, 0);
+	}
 }
 
 static void status_change_work(struct work_struct *work)
@@ -1113,6 +1202,8 @@ static void status_change_work(struct work_struct *work)
 			}
 		}
 	}
+
+	handle_overcharge_protect(chip);
 
 	/* Remove stale votes on USB removal */
 	if (is_usb_available(chip)) {
