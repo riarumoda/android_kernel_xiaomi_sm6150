@@ -321,4 +321,6 @@ int ufshpb_issue_req_dev_ctx(struct ufshpb_lu *hpb, unsigned char *buf,
 			     int buf_length);
 void ufshpb_resume(struct ufsf_feature *ufsf);
 void ufshpb_suspend(struct ufsf_feature *ufsf);
+void ufshpb_suspend_prepare(struct ufsf_feature *ufsf);
+void ufshpb_resume_complete(struct ufsf_feature *ufsf);
 #endif /* End of Header */

@@ -38,6 +38,7 @@
 #include <linux/of.h>
 
 #include "ufshcd.h"
+#include "ufs_quirks.h"
 #include "ufshcd-pltfrm.h"
 
 #define UFSHCD_DEFAULT_LANES_PER_DIRECTION		2
@@ -379,6 +380,59 @@ static void ufshcd_parse_dev_ref_clk_freq(struct ufs_hba *hba)
 		/* default setting */
 		hba->dev_ref_clk_freq = REF_CLK_FREQ_26_MHZ;
 }
+
+#ifdef CONFIG_PM
+/**
+ * ufshcd_pltfrm_prepare - prepare the UFS host for a system PM transition
+ * @dev: pointer to device handle
+ *
+ * Stop HPB background work before the SCSI devices are quiesced.  Otherwise a
+ * worker that starts after the SCSI request queue is put into preempt-only mode
+ * can sleep in the block layer while the UFS suspend callback waits for it in
+ * cancel_work_sync().
+ *
+ * Returns 0 on success.
+ */
+int ufshcd_pltfrm_prepare(struct device *dev)
+{
+	struct ufs_hba *hba = dev_get_drvdata(dev);
+
+	if (!hba || !hba->is_powered)
+		return 0;
+
+#if defined(CONFIG_UFSFEATURE)
+	ufsf_hpb_suspend_prepare(&hba->ufsf);
+#endif
+#if defined(CONFIG_SCSI_SKHPB)
+	if (hba->dev_info.w_manufacturer_id == UFS_VENDOR_SKHYNIX)
+		skhpb_suspend_prepare(hba);
+#endif
+
+	return 0;
+}
+EXPORT_SYMBOL_GPL(ufshcd_pltfrm_prepare);
+
+/**
+ * ufshcd_pltfrm_complete - complete a system PM transition
+ * @dev: pointer to device handle
+ */
+void ufshcd_pltfrm_complete(struct device *dev)
+{
+	struct ufs_hba *hba = dev_get_drvdata(dev);
+
+	if (!hba)
+		return;
+
+#if defined(CONFIG_UFSFEATURE)
+	ufsf_hpb_resume_complete(&hba->ufsf);
+#endif
+#if defined(CONFIG_SCSI_SKHPB)
+	if (hba->dev_info.w_manufacturer_id == UFS_VENDOR_SKHYNIX)
+		skhpb_resume_complete(hba);
+#endif
+}
+EXPORT_SYMBOL_GPL(ufshcd_pltfrm_complete);
+#endif /* CONFIG_PM */
 
 #ifdef CONFIG_SMP
 /**

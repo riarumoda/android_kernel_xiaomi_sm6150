@@ -51,6 +51,8 @@ static int bits_per_byte_shift;
 static int ufshpb_create_sysfs(struct ufsf_feature *ufsf,
 			       struct ufshpb_lu *hpb);
 static int ufshpb_remove_sysfs(struct ufshpb_lu *hpb);
+static inline bool ufshpb_pm_in_progress(struct ufshpb_lu *hpb);
+static void ufshpb_schedule_pending_jobs(struct ufsf_feature *ufsf);
 
 static inline void
 ufshpb_get_pos_from_lpn(struct ufshpb_lu *hpb, unsigned long lpn, int *rgn_idx,
@@ -1317,7 +1319,16 @@ static int ufshpb_issue_map_req(struct ufshpb_lu *hpb,
 {
 	struct scsi_device *sdev;
 	struct ufsf_feature *ufsf = hpb->ufsf;
+	unsigned long flags;
 	int ret = 0;
+
+	if (ufshpb_pm_in_progress(hpb)) {
+		spin_lock_irqsave(&hpb->hpb_lock, flags);
+		list_add_tail(&map_req->list_req, &hpb->lh_map_req_retry);
+		spin_unlock_irqrestore(&hpb->hpb_lock, flags);
+		ufshpb_lu_put(hpb);
+		return 0;
+	}
 
 	sdev = ufsf->sdev_ufs_lu[hpb->lun];
 	if (!sdev) {
@@ -1792,7 +1803,9 @@ static inline bool ufshpb_pm_in_progress(struct ufshpb_lu *hpb)
 {
 	struct ufs_hba *hba = hpb->ufsf->hba;
 
-	return hba->pm_op_in_progress || hba->clk_gating.is_suspended;
+	return READ_ONCE(hpb->ufsf->ufshpb_suspend_in_progress) ||
+		READ_ONCE(hpb->ufsf->ufshpb_state) != HPB_PRESENT ||
+		hba->pm_op_in_progress || hba->clk_gating.is_suspended;
 }
 
 static int ufshpb_execute_map_req_wait(struct ufshpb_lu *hpb,
@@ -1888,6 +1901,9 @@ static int ufshpb_issue_map_req_from_list(struct ufshpb_lu *hpb)
 						list_act_srgn))) {
 		unsigned char cmd[10] = { 0 };
 
+		if (ufshpb_pm_in_progress(hpb))
+			break;
+
 		list_del_init(&srgn->list_act_srgn);
 		spin_unlock_irqrestore(&hpb->rsp_list_lock, flags);
 
@@ -1903,12 +1919,14 @@ static int ufshpb_issue_map_req_from_list(struct ufshpb_lu *hpb)
 
 		ret = ufshpb_execute_map_req_wait(hpb, cmd, srgn);
 		if (ret < 0) {
-			ERR_MSG("region %d sub %d failed with err %d",
-				srgn->rgn_idx, srgn->srgn_idx, ret);
 			spin_lock_irqsave(&hpb->rsp_list_lock, flags);
 			if (list_empty(&srgn->list_act_srgn))
 				list_add(&srgn->list_act_srgn,
 					 &hpb->lh_pinned_srgn);
+			if (ufshpb_pm_in_progress(hpb))
+				break;
+			ERR_MSG("region %d sub %d failed with err %d",
+				srgn->rgn_idx, srgn->srgn_idx, ret);
 			continue;
 		}
 
@@ -1960,11 +1978,12 @@ static int ufshpb_check_pm(struct ufshpb_lu *hpb)
 {
 	struct ufs_hba *hba = hpb->ufsf->hba;
 
-	if (hba->pm_op_in_progress ||
+	if (ufshpb_pm_in_progress(hpb) ||
 	    hba->curr_dev_pwr_mode != UFS_ACTIVE_PWR_MODE) {
-		INFO_MSG("hba current power state %d pm_progress %d",
+		INFO_MSG("hba current power state %d pm_progress %d state %d",
 			 hba->curr_dev_pwr_mode,
-			 hba->pm_op_in_progress);
+			 hba->pm_op_in_progress,
+			 hpb->ufsf->ufshpb_state);
 		return -ENODEV;
 	}
 	return 0;
@@ -1998,6 +2017,14 @@ static void ufshpb_retry_work_handler(struct work_struct *work)
 	spin_unlock_irqrestore(&hpb->hpb_lock, flags);
 
 	list_for_each_entry_safe(map_req, next, &retry_list, list_req) {
+		if (ufshpb_check_pm(hpb)) {
+			spin_lock_irqsave(&hpb->hpb_lock, flags);
+			list_splice_tail_init(&retry_list,
+					      &hpb->lh_map_req_retry);
+			spin_unlock_irqrestore(&hpb->hpb_lock, flags);
+			goto out;
+		}
+
 		list_del_init(&map_req->list_req);
 
 		ret = ufshpb_lu_get(hpb);
@@ -2018,6 +2045,7 @@ static void ufshpb_retry_work_handler(struct work_struct *work)
 		}
 	}
 	HPB_DEBUG(hpb, "worker end");
+out:
 	ufshpb_lu_put(hpb);
 	return;
 wakeup_ee_worker:
@@ -2056,6 +2084,9 @@ static void ufshpb_run_inactive_region_list(struct ufshpb_lu *hpb)
 	while ((rgn = list_first_entry_or_null(&hpb->lh_inact_rgn,
 					       struct ufshpb_region,
 					       list_inact_rgn))) {
+		if (ufshpb_pm_in_progress(hpb))
+			break;
+
 		list_del_init(&rgn->list_inact_rgn);
 		spin_unlock_irqrestore(&hpb->rsp_list_lock, flags);
 
@@ -2099,6 +2130,9 @@ static void ufshpb_run_active_subregion_list(struct ufshpb_lu *hpb)
 	while ((srgn = list_first_entry_or_null(&hpb->lh_act_srgn,
 						struct ufshpb_subregion,
 						list_act_srgn))) {
+		if (ufshpb_pm_in_progress(hpb))
+			break;
+
 		list_del_init(&srgn->list_act_srgn);
 
 		if (hpb->force_map_req_disable) {
@@ -2113,6 +2147,11 @@ static void ufshpb_run_active_subregion_list(struct ufshpb_lu *hpb)
 		ret = ufshpb_load_region(hpb, rgn);
 		if (ret)
 			break;
+
+		if (ufshpb_pm_in_progress(hpb)) {
+			ret = -EAGAIN;
+			break;
+		}
 
 		ret = ufshpb_prepare_map_req(hpb, srgn);
 		if (ret)
@@ -2904,6 +2943,8 @@ static int ufshpb_init(struct ufsf_feature *ufsf)
 		if (ufsf->ufshpb_lup[lun])
 			INFO_MSG("UFSHPB LU %d working", lun);
 
+	ufshpb_schedule_pending_jobs(ufsf);
+
 	return 0;
 out_free_mem:
 	seq_scan_lu(lun)
@@ -3086,6 +3127,7 @@ static void ufshpb_reset(struct ufsf_feature *ufsf)
 	}
 
 	ufsf->ufshpb_state = HPB_PRESENT;
+	ufshpb_schedule_pending_jobs(ufsf);
 }
 
 static inline int ufshpb_wait_kref_init_value(struct ufsf_feature *ufsf)
@@ -3155,6 +3197,32 @@ void ufshpb_suspend(struct ufsf_feature *ufsf)
 	}
 }
 
+/*
+ * Called during the system PM prepare phase, before the SCSI devices are
+ * quiesced.  Stop all HPB background work here so that no worker can block in
+ * the block layer on a preempt-only request queue while the UFS suspend
+ * callback waits for it in cancel_work_sync().
+ */
+void ufshpb_suspend_prepare(struct ufsf_feature *ufsf)
+{
+	struct ufshpb_lu *hpb;
+	int lun;
+
+	WRITE_ONCE(ufsf->ufshpb_suspend_in_progress, true);
+
+	if (ufsf->ufshpb_state != HPB_PRESENT &&
+	    ufsf->ufshpb_state != HPB_RESET)
+		return;
+
+	seq_scan_lu(lun) {
+		hpb = ufsf->ufshpb_lup[lun];
+		if (hpb) {
+			INFO_MSG("ufshpb_lu %d prepare suspend", lun);
+			ufshpb_cancel_jobs(hpb);
+		}
+	}
+}
+
 void ufshpb_resume(struct ufsf_feature *ufsf)
 {
 	struct ufshpb_lu *hpb;
@@ -3180,6 +3248,52 @@ void ufshpb_resume(struct ufsf_feature *ufsf)
 						      msecs_to_jiffies(100));
 		}
 	}
+}
+
+static void ufshpb_schedule_pending_jobs(struct ufsf_feature *ufsf)
+{
+	struct ufshpb_lu *hpb;
+	unsigned long flags;
+	bool do_workq, do_retry_work, do_pinned_work;
+	int lun;
+
+	if (!ufsf->hba || !ufsf->hba->is_powered ||
+	    READ_ONCE(ufsf->ufshpb_suspend_in_progress) ||
+	    READ_ONCE(ufsf->ufshpb_state) != HPB_PRESENT)
+		return;
+
+	seq_scan_lu(lun) {
+		hpb = ufsf->ufshpb_lup[lun];
+		if (!hpb)
+			continue;
+
+		spin_lock_irqsave(&hpb->rsp_list_lock, flags);
+		do_workq = !list_empty(&hpb->lh_inact_rgn) ||
+			   !list_empty(&hpb->lh_act_srgn);
+		do_pinned_work = !list_empty(&hpb->lh_pinned_srgn);
+		spin_unlock_irqrestore(&hpb->rsp_list_lock, flags);
+
+		spin_lock_irqsave(&hpb->hpb_lock, flags);
+		do_retry_work = !list_empty(&hpb->lh_map_req_retry);
+		spin_unlock_irqrestore(&hpb->hpb_lock, flags);
+
+		INFO_MSG("ufshpb_lu %d schedule pending jobs. workq %d pinned %d retry %d",
+			 lun, do_workq, do_pinned_work, do_retry_work);
+
+		if (do_workq)
+			schedule_work(&hpb->ufshpb_task_workq);
+		if (do_pinned_work)
+			schedule_work(&hpb->ufshpb_work);
+		if (do_retry_work)
+			schedule_delayed_work(&hpb->ufshpb_retry_work,
+					      msecs_to_jiffies(100));
+	}
+}
+
+void ufshpb_resume_complete(struct ufsf_feature *ufsf)
+{
+	WRITE_ONCE(ufsf->ufshpb_suspend_in_progress, false);
+	ufshpb_schedule_pending_jobs(ufsf);
 }
 
 static void ufshpb_stat_init(struct ufshpb_lu *hpb)

@@ -82,6 +82,8 @@ static void skhpb_rsp_map_cmd_req(struct skhpb_lu *hpb,
 		struct skhpb_rsp_info *rsp_info);
 static void skhpb_map_loading_trigger(struct skhpb_lu *hpb,
 		bool only_pinned, bool do_work_handler);
+static inline bool skhpb_pm_in_progress(struct skhpb_lu *hpb);
+static void skhpb_schedule_pending_jobs(struct ufs_hba *hba);
 
 static inline void skhpb_purge_active_page(struct skhpb_lu *hpb,
 		struct skhpb_subregion *cp, int state);
@@ -802,12 +804,22 @@ static int skhpb_add_bio_page(struct skhpb_lu *hpb,
 static int skhpb_map_req_issue(
 	struct skhpb_lu *hpb, struct skhpb_map_req *map_req)
 {
-	struct request_queue *q = hpb->hba->sdev_ufs_lu[hpb->lun]->request_queue;
+	struct request_queue *q;
 	struct request *req;
 	struct scsi_request *scsireq;
 	unsigned char cmd[10] = { 0 };
 	int ret;
 	unsigned long flags;
+
+	if (skhpb_pm_in_progress(hpb)) {
+		spin_lock_irqsave(&hpb->map_list_lock, flags);
+		INIT_LIST_HEAD(&map_req->list_map_req);
+		list_add_tail(&map_req->list_map_req, &hpb->lh_map_req_retry);
+		spin_unlock_irqrestore(&hpb->map_list_lock, flags);
+		return 0;
+	}
+
+	q = hpb->hba->sdev_ufs_lu[hpb->lun]->request_queue;
 
 	if (map_req->rwbuffer_flag == W_BUFFER)
 		skhpb_set_write_buf_cmd(cmd, map_req->region);
@@ -1438,7 +1450,9 @@ static inline bool skhpb_pm_in_progress(struct skhpb_lu *hpb)
 {
 	struct ufs_hba *hba = hpb->hba;
 
-	return hba->pm_op_in_progress || hba->clk_gating.is_suspended;
+	return READ_ONCE(hba->skhpb_suspend_in_progress) ||
+		READ_ONCE(hba->skhpb_state) != SKHPB_PRESENT ||
+		hba->pm_op_in_progress || hba->clk_gating.is_suspended;
 }
 
 static int skhpb_execute_req(struct skhpb_lu *hpb, unsigned char *cmd,
@@ -1456,7 +1470,7 @@ static int skhpb_execute_req(struct skhpb_lu *hpb, unsigned char *cmd,
 	int ret = 0;
 
 	if (skhpb_pm_in_progress(hpb))
-		return -ENODEV;
+		return -EAGAIN;
 
 	spin_lock_irqsave(hba->host->host_lock, flags);
 	sdp = hba->sdev_ufs_lu[hpb->lun];
@@ -1556,13 +1570,19 @@ static int skhpb_issue_map_req_from_list(struct skhpb_lu *hpb)
 		skhpb_set_read_buf_cmd(cmd, cp->region, cp->subregion,
 					subregion_mem_size);
 
+		if (skhpb_pm_in_progress(hpb))
+			goto requeue;
+
 		SKHPB_DRIVER_D("issue map_request: %d - %d/%d\n",
 				cp->region, cp->subregion, subregion_mem_size);
 
 		ret = skhpb_execute_req(hpb, cmd, cp);
 		if (ret < 0) {
+			if (ret == -EAGAIN || skhpb_pm_in_progress(hpb))
+				goto requeue;
 			SKHPB_DRIVER_E("region %d sub %d failed with err %d",
 					cp->region, cp->subregion, ret);
+			list_del_init(&cp->list_subregion);
 			continue;
 		}
 
@@ -1572,6 +1592,12 @@ static int skhpb_issue_map_req_from_list(struct skhpb_lu *hpb)
 		spin_unlock_irqrestore(&hpb->hpb_lock, flags);
 	}
 
+	return 0;
+
+requeue:
+	spin_lock_irqsave(&hpb->hpb_lock, flags);
+	list_splice_tail_init(&req_list, &hpb->lh_subregion_req);
+	spin_unlock_irqrestore(&hpb->hpb_lock, flags);
 	return 0;
 }
 
@@ -1588,7 +1614,12 @@ static void skhpb_pinned_work_handler(struct work_struct *work)
 		return;
 
 	if (!list_empty(&hpb->lh_subregion_req)) {
-		pm_runtime_get_sync(SKHPB_DEV(hpb));
+		pm_runtime_get_noresume(SKHPB_DEV(hpb));
+		if (!pm_runtime_active(SKHPB_DEV(hpb))) {
+			pm_runtime_put_noidle(SKHPB_DEV(hpb));
+			return;
+		}
+
 		ret = skhpb_issue_map_req_from_list(hpb);
 		/*
 		 * if its function failed at init time,
@@ -1625,6 +1656,14 @@ static void skhpb_map_req_retry_work_handler(struct work_struct *work)
 	spin_unlock_irqrestore(&hpb->map_list_lock, flags);
 
 	while (1) {
+		if (skhpb_pm_in_progress(hpb)) {
+			spin_lock_irqsave(&hpb->map_list_lock, flags);
+			list_splice_tail_init(&retry_list,
+					&hpb->lh_map_req_retry);
+			spin_unlock_irqrestore(&hpb->map_list_lock, flags);
+			break;
+		}
+
 		map_req = list_first_entry_or_null(&retry_list,
 				struct skhpb_map_req, list_map_req);
 		if (!map_req) {
@@ -1779,8 +1818,9 @@ static inline void skhpb_init_jobs(struct skhpb_lu *hpb)
 
 static inline void skhpb_cancel_jobs(struct skhpb_lu *hpb)
 {
-	cancel_delayed_work_sync(&hpb->skhpb_pinned_work);
+	/* rsp_work can schedule pinned_work, so cancel it first. */
 	cancel_work_sync(&hpb->skhpb_rsp_work);
+	cancel_delayed_work_sync(&hpb->skhpb_pinned_work);
 	cancel_delayed_work_sync(&hpb->skhpb_map_req_retry_work);
 }
 
@@ -2580,6 +2620,7 @@ static void skhpb_probe(struct ufs_hba *hba)
 		}
 	}
 	hba->skhpb_state = SKHPB_PRESENT;
+	skhpb_schedule_pending_jobs(hba);
 }
 
 static void skhpb_destroy_subregion_tbl(struct skhpb_lu *hpb,
@@ -2678,10 +2719,50 @@ void skhpb_suspend(struct ufs_hba *hba)
 	}
 }
 
+static void skhpb_schedule_pending_jobs(struct ufs_hba *hba)
+{
+	struct skhpb_lu *hpb;
+	unsigned long flags;
+	bool need_pinned, need_retry, need_rsp;
+	int lun;
+
+	if (!hba->is_powered || READ_ONCE(hba->skhpb_suspend_in_progress) ||
+	    READ_ONCE(hba->skhpb_state) != SKHPB_PRESENT)
+		return;
+
+	for (lun = 0 ; lun < UFS_UPIU_MAX_GENERAL_LUN ; lun++) {
+		hpb = hba->skhpb_lup[lun];
+		if (!hpb || !hpb->lu_hpb_enable)
+			continue;
+
+		spin_lock_irqsave(&hpb->hpb_lock, flags);
+		need_pinned = !list_empty(&hpb->lh_subregion_req);
+		spin_unlock_irqrestore(&hpb->hpb_lock, flags);
+		if (need_pinned)
+			schedule_delayed_work(&hpb->skhpb_pinned_work, 0);
+
+		spin_lock_irqsave(&hpb->map_list_lock, flags);
+		need_retry = !list_empty(&hpb->lh_map_req_retry);
+		spin_unlock_irqrestore(&hpb->map_list_lock, flags);
+		if (need_retry)
+			schedule_delayed_work(&hpb->skhpb_map_req_retry_work,
+					      msecs_to_jiffies(1000));
+
+		spin_lock_irqsave(&hpb->rsp_list_lock, flags);
+		need_rsp = !list_empty(&hpb->lh_rsp_info);
+		spin_unlock_irqrestore(&hpb->rsp_list_lock, flags);
+		if (need_rsp)
+			schedule_work(&hpb->skhpb_rsp_work);
+	}
+}
+
 void skhpb_resume(struct ufs_hba *hba) {
 	int lun;
 	struct skhpb_lu *hpb;
 	unsigned long flags;
+
+	if (READ_ONCE(hba->skhpb_state) != SKHPB_PRESENT)
+		return;
 
 	for (lun = 0 ; lun < UFS_UPIU_MAX_GENERAL_LUN ; lun++) {
 		hpb = hba->skhpb_lup[lun];
@@ -2691,7 +2772,42 @@ void skhpb_resume(struct ufs_hba *hba) {
 		if (!list_empty(&hpb->lh_map_req_retry))
 			schedule_delayed_work(&hpb->skhpb_map_req_retry_work, msecs_to_jiffies(1000));
 		spin_unlock_irqrestore(&hpb->map_list_lock, flags);
+		spin_lock_irqsave(&hpb->hpb_lock, flags);
+		if (!list_empty(&hpb->lh_subregion_req))
+			schedule_delayed_work(&hpb->skhpb_pinned_work, msecs_to_jiffies(100));
+		spin_unlock_irqrestore(&hpb->hpb_lock, flags);
 	}
+}
+
+/*
+ * Called during the system PM prepare phase, before the SCSI devices are
+ * quiesced.  Stop all HPB background work here so that no worker can block in
+ * the block layer on a preempt-only request queue while the UFS suspend
+ * callback waits for it in cancel_work_sync().
+ */
+void skhpb_suspend_prepare(struct ufs_hba *hba)
+{
+	struct skhpb_lu *hpb;
+	int lun;
+
+	WRITE_ONCE(hba->skhpb_suspend_in_progress, true);
+
+	if (hba->skhpb_state != SKHPB_PRESENT &&
+	    hba->skhpb_state != SKHPB_RESET)
+		return;
+
+	for (lun = 0 ; lun < UFS_UPIU_MAX_GENERAL_LUN ; lun++) {
+		hpb = hba->skhpb_lup[lun];
+		if (!hpb || !hpb->lu_hpb_enable)
+			continue;
+		skhpb_cancel_jobs(hpb);
+	}
+}
+
+void skhpb_resume_complete(struct ufs_hba *hba)
+{
+	WRITE_ONCE(hba->skhpb_suspend_in_progress, false);
+	skhpb_schedule_pending_jobs(hba);
 }
 
 void skhpb_release(struct ufs_hba *hba, int state)

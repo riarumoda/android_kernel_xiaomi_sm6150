@@ -144,6 +144,7 @@ struct ufsf_feature {
 	int ufshpb_state;
 	struct kref ufshpb_kref;
 	bool issue_ioctl;
+	bool ufshpb_suspend_in_progress;
 #endif
 #if defined(CONFIG_UFSTW)
 	struct ufstw_dev_info tw_dev_info;
@@ -194,6 +195,8 @@ void ufsf_hpb_init(struct ufsf_feature *ufsf);
 void ufsf_hpb_reset(struct ufsf_feature *ufsf);
 void ufsf_hpb_suspend(struct ufsf_feature *ufsf);
 void ufsf_hpb_resume(struct ufsf_feature *ufsf);
+void ufsf_hpb_suspend_prepare(struct ufsf_feature *ufsf);
+void ufsf_hpb_resume_complete(struct ufsf_feature *ufsf);
 void ufsf_hpb_release(struct ufsf_feature *ufsf);
 void ufsf_hpb_set_init_state(struct ufsf_feature *ufsf);
 

@@ -445,6 +445,8 @@ void skhpb_prep_fn(struct ufs_hba *hba, struct ufshcd_lrb *lrbp);
 void skhpb_rsp_upiu(struct ufs_hba *hba, struct ufshcd_lrb *lrbp);
 void skhpb_suspend(struct ufs_hba *hba);
 void skhpb_resume(struct ufs_hba *hba);
+void skhpb_suspend_prepare(struct ufs_hba *hba);
+void skhpb_resume_complete(struct ufs_hba *hba);
 void skhpb_release(struct ufs_hba *hba, int state);
 int skhpb_issue_req_dev_ctx(struct skhpb_lu *hpb, unsigned char *buf,
 				int buf_length);

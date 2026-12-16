@@ -1100,6 +1100,7 @@ struct ufs_hba {
 	/* HPB support */
 	u32 skhpb_feat;
 	int skhpb_state;
+	bool skhpb_suspend_in_progress;
 	int skhpb_max_regions;
 	struct delayed_work skhpb_init_work;
 	bool issue_ioctl;

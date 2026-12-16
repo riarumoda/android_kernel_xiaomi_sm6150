@@ -2762,6 +2762,8 @@ static const struct of_device_id ufs_qcom_of_match[] = {
 MODULE_DEVICE_TABLE(of, ufs_qcom_of_match);
 
 static const struct dev_pm_ops ufs_qcom_pm_ops = {
+	.prepare	= ufshcd_pltfrm_prepare,
+	.complete	= ufshcd_pltfrm_complete,
 	.suspend	= ufshcd_pltfrm_suspend,
 	.resume		= ufshcd_pltfrm_resume,
 	.runtime_suspend = ufshcd_pltfrm_runtime_suspend,

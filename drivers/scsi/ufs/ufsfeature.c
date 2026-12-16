@@ -588,6 +588,16 @@ inline void ufsf_hpb_resume(struct ufsf_feature *ufsf)
 		ufshpb_resume(ufsf);
 }
 
+inline void ufsf_hpb_suspend_prepare(struct ufsf_feature *ufsf)
+{
+	ufshpb_suspend_prepare(ufsf);
+}
+
+inline void ufsf_hpb_resume_complete(struct ufsf_feature *ufsf)
+{
+	ufshpb_resume_complete(ufsf);
+}
+
 inline void ufsf_hpb_release(struct ufsf_feature *ufsf)
 {
 	ufshpb_release(ufsf, HPB_NEED_INIT);
@@ -623,6 +633,8 @@ inline void ufsf_hpb_init(struct ufsf_feature *ufsf) {}
 inline void ufsf_hpb_reset(struct ufsf_feature *ufsf) {}
 inline void ufsf_hpb_suspend(struct ufsf_feature *ufsf) {}
 inline void ufsf_hpb_resume(struct ufsf_feature *ufsf) {}
+inline void ufsf_hpb_suspend_prepare(struct ufsf_feature *ufsf) {}
+inline void ufsf_hpb_resume_complete(struct ufsf_feature *ufsf) {}
 inline void ufsf_hpb_release(struct ufsf_feature *ufsf) {}
 inline void ufsf_hpb_set_init_state(struct ufsf_feature *ufsf) {}
 #endif
