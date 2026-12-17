@@ -38,6 +38,9 @@
 #include <linux/uio.h>
 #include <linux/atomic.h>
 #include <linux/prefetch.h>
+#ifdef CONFIG_OPLUS_IOLIMIT
+#include <../drivers/oplus/iolimit.h>
+#endif
 
 /*
  * How many user pages to map in one call to get_user_pages().  This determines
@@ -877,6 +880,10 @@ submit_page_section(struct dio *dio, struct dio_submit *sdio, struct page *page,
 		 * Read accounting is performed in submit_bio()
 		 */
 		task_io_account_write(len);
+#ifdef CONFIG_OPLUS_IOLIMIT
+		if (!(dio->op_flags & REQ_NOWAIT))
+			oplus_iolimit_account_write(len);
+#endif
 	}
 
 	/*

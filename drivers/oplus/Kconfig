@@ -18,4 +18,11 @@ config OPLUS_NANDSWAP
 	help
 	  Enable /proc/nandswap support.
 
+config OPLUS_IOLIMIT
+	bool "OPLUS IOLimit support"
+	depends on BLK_CGROUP
+	default n
+	help
+	  Enable /proc/iolimit support.
+
 endif

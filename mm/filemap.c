@@ -38,6 +38,9 @@
 #include <linux/rmap.h>
 #include <linux/delayacct.h>
 #include <linux/psi.h>
+#ifdef CONFIG_OPLUS_IOLIMIT
+#include <../drivers/oplus/iolimit.h>
+#endif
 #include "internal.h"
 
 #define CREATE_TRACE_POINTS
@@ -3189,6 +3192,9 @@ again:
 		}
 		pos += copied;
 		written += copied;
+#ifdef CONFIG_OPLUS_IOLIMIT
+		oplus_iolimit_account_write(copied);
+#endif
 
 		balance_dirty_pages_ratelimited(mapping);
 	} while (iov_iter_count(i));
