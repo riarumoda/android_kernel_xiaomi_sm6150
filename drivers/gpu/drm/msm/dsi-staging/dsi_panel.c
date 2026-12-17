@@ -6074,6 +6074,8 @@ int panel_disp_param_send_lock(struct dsi_panel *panel, int param)
 						panel->name, rc);
 			else
 				rc = dsi_panel_update_backlight(panel, panel->last_bl_lvl);
+		} else if (panel->k6_dc_flag) {
+			rc = dsi_panel_set_backlight(panel, panel->last_bl_lvl);
 		}
 		break;
 	case DISPPARAM_DC_OFF:
@@ -6087,6 +6089,13 @@ int panel_disp_param_send_lock(struct dsi_panel *panel, int param)
 						panel->name, rc);
 			else
 				rc = dsi_panel_update_backlight(panel, panel->last_bl_lvl);
+		} else if (panel->k6_dc_flag) {
+			rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_DISP_CRC_OFF);
+			if (rc)
+				pr_err("[%s] failed to send DSI_CMD_SET_DISP_CRC_OFF cmd, rc=%d\n",
+						panel->name, rc);
+			else
+				rc = dsi_panel_set_backlight(panel, panel->last_bl_lvl);
 		}
 		break;
 	case DISPPARAM_BC_120HZ:
