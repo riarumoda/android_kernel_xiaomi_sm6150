@@ -857,17 +857,6 @@ static int handle_jeita(struct step_chg_info *chip)
 	if (rc < 0)
 		fcc_ua = 0;
 
-	if (fcc_ua > 0) {
-		if (temp >= 435 && fcc_ua > 600000)
-			fcc_ua = 600000;
-		else if (temp >= 425 && fcc_ua > 1200000)
-			fcc_ua = 1200000;
-		else if (temp >= 415 && fcc_ua > 2200000)
-			fcc_ua = 2200000;
-		else if (temp >= 400 && fcc_ua > 3500000)
-			fcc_ua = 3500000;
-	}
-
 	if (!chip->fcc_votable)
 		chip->fcc_votable = find_votable("FCC");
 	if (!chip->fcc_votable)
@@ -1047,10 +1036,6 @@ static int handle_jeita(struct step_chg_info *chip)
 	}
 
 set_jeita_fv:
-	if (temp >= 435 && (fv_uv == 0 || fv_uv > 4350000))
-		fv_uv = 4350000;
-	else if (fv_uv > 4450000)
-		fv_uv = 4450000;
 	vote(chip->fv_votable, JEITA_VOTER, fv_uv ? true : false, fv_uv);
 
 update_time:
