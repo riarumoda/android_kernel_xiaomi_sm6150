@@ -240,6 +240,14 @@ struct smb5 {
 
 static struct smb_charger *__smbchg;
 
+void qcom_smb5_set_low_fast(bool enable)
+{
+	if (!__smbchg)
+		return;
+
+	smblib_set_low_fast(__smbchg, enable);
+}
+
 static int __debug_mask = PR_MISC | PR_PARALLEL | PR_OTG | PR_WLS | PR_OEM;
 module_param_named(
 	debug_mask, __debug_mask, int, 0600
@@ -732,6 +740,7 @@ static int smb5_parse_dt(struct smb5 *chip)
 				return -ENOMEM;
 
 		chg->thermal_levels = byte_len / sizeof(u32);
+		chg->low_fast_thermal_levels = chg->thermal_levels;
 		rc = of_property_read_u32_array(node,
 				"qcom,thermal-fcc-pps-cp",
 				chg->thermal_fcc_pps_cp,
@@ -739,6 +748,25 @@ static int smb5_parse_dt(struct smb5 *chip)
 		if (rc < 0) {
 			dev_err(chg->dev,
 				"Couldn't read threm limits rc = %d\n", rc);
+			return rc;
+		}
+	}
+
+	if (of_find_property(node, "qcom,thermal-fcc-pps-cp-fast", &byte_len)) {
+		chg->thermal_fcc_pps_cp_fast = devm_kzalloc(chg->dev, byte_len,
+			GFP_KERNEL);
+
+		if (chg->thermal_fcc_pps_cp_fast == NULL)
+			return -ENOMEM;
+
+		chg->low_fast_thermal_levels = byte_len / sizeof(u32);
+		rc = of_property_read_u32_array(node,
+				"qcom,thermal-fcc-pps-cp-fast",
+				chg->thermal_fcc_pps_cp_fast,
+				chg->low_fast_thermal_levels);
+		if (rc < 0) {
+			dev_err(chg->dev,
+				"Couldn't read fast thermal limits rc = %d\n", rc);
 			return rc;
 		}
 	}

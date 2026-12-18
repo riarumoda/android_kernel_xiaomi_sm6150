@@ -71,6 +71,7 @@ static atomic_t charger_temp = ATOMIC_INIT(0);
 static char boost_buf[128];
 const char *board_sensor;
 static char board_sensor_temp[128];
+static DEFINE_MUTEX(board_temp_lock);
 
 static atomic_t in_suspend;
 static bool power_off_triggered;
@@ -1767,20 +1768,55 @@ static ssize_t
 thermal_board_sensor_temp_show(struct device *dev,
 				struct device_attribute *attr, char *buf)
 {
-       return snprintf(buf, PAGE_SIZE, board_sensor_temp);
+	ssize_t ret;
+
+	mutex_lock(&board_temp_lock);
+	ret = snprintf(buf, PAGE_SIZE, "%s", board_sensor_temp);
+	mutex_unlock(&board_temp_lock);
+
+	return ret;
 }
 
 static ssize_t
 thermal_board_sensor_temp_store(struct device *dev,
 				struct device_attribute *attr, const char *buf, size_t len)
 {
-       snprintf(board_sensor_temp, sizeof(board_sensor_temp), buf);
+	mutex_lock(&board_temp_lock);
+	snprintf(board_sensor_temp, sizeof(board_sensor_temp), "%s", buf);
+	mutex_unlock(&board_temp_lock);
 
-       return len;
+	return len;
 }
 
 static DEVICE_ATTR(board_sensor_temp, 0664,
 		thermal_board_sensor_temp_show, thermal_board_sensor_temp_store);
+
+int thermal_message_get_board_sensor_temp(void)
+{
+	char buf[sizeof(board_sensor_temp)];
+	int val = 0;
+
+	mutex_lock(&board_temp_lock);
+	strlcpy(buf, board_sensor_temp, sizeof(buf));
+	mutex_unlock(&board_temp_lock);
+
+	if (sscanf(buf, "%d", &val) != 1 || val <= 0)
+		return 250;
+
+	/* userspace reports board temperature in milli-degC */
+	return val / 100;
+}
+EXPORT_SYMBOL_GPL(thermal_message_get_board_sensor_temp);
+
+int thermal_message_get_screen_state(void)
+{
+#ifdef CONFIG_DRM
+	return READ_ONCE(sm.screen_state);
+#else
+	return 1;
+#endif
+}
+EXPORT_SYMBOL_GPL(thermal_message_get_screen_state);
 
 static ssize_t
 thermal_charger_temp_show(struct device *dev,

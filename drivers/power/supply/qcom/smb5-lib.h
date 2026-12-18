@@ -687,6 +687,8 @@ struct smb_charger {
 	int 		*thermal_fcc_qc3_cp;
 	int 		*thermal_fcc_qc3_classb_cp;
 	int 		*thermal_fcc_pps_cp;
+	int		*thermal_fcc_pps_cp_fast;
+	int		low_fast_thermal_levels;
 #else
 	int			*thermal_mitigation;
 #endif
@@ -884,6 +886,19 @@ struct smb_charger {
 	int 			qc3p5_power_limit_w;
 
 	bool			pps_fcc_therm_work_disabled;
+
+	/* smart charging low-fast (PPS speed up) */
+	struct delayed_work	low_fast_work;
+	bool			low_fast_enabled;
+	bool			low_fast_active;
+	bool			low_fast_ps_fast_mode;
+	bool			low_fast_plugin_flag;
+	bool			low_fast_usb_present;
+	bool			low_fast_screen_tracked;
+	unsigned long		low_fast_screen_on_jiffies;
+	bool			low_fast_hot_flag;
+	int			low_fast_last_level;
+	int			low_fast_ffc_ua;
 };
 
 enum quick_charge_type {
@@ -989,6 +1004,7 @@ int smblib_set_prop_batt_status(struct smb_charger *chg,
 				const union power_supply_propval *val);
 int smblib_set_prop_system_temp_level(struct smb_charger *chg,
 				const union power_supply_propval *val);
+void smblib_set_low_fast(struct smb_charger *chg, bool enable);
 int smblib_set_prop_input_current_limited(struct smb_charger *chg,
 				const union power_supply_propval *val);
 

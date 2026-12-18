@@ -25,6 +25,7 @@
 #include <linux/of_batterydata.h>
 #include <linux/ktime.h>
 #include <linux/gpio.h>
+#include <linux/thermal.h>
 #include "smb5-lib.h"
 #include "smb5-reg.h"
 #include "schgm-flash.h"
@@ -3079,6 +3080,15 @@ static void smblib_reg_work(struct work_struct *work)
 }
 
 #ifdef CONFIG_THERMAL
+#define LOW_FAST_SOC_LIMIT		40
+#define LOW_FAST_PLUGIN_SOC		20
+#define LOW_FAST_PLUGIN_TEMP		390
+#define LOW_FAST_EXIT_TEMP		420
+#define LOW_FAST_HOT_TEMP		410
+#define LOW_FAST_SCREEN_GRACE_MS	10000
+#define LOW_FAST_MIN_FCC_MA		2150
+#define LOW_FAST_MIN_FCC_UA		(LOW_FAST_MIN_FCC_MA * 1000)
+
 static int smblib_therm_charging(struct smb_charger *chg)
 {
 	int thermal_icl_ua = 0;
@@ -3120,11 +3130,20 @@ static int smblib_therm_charging(struct smb_charger *chg)
 		break;
 	case POWER_SUPPLY_TYPE_USB_PD:
 		if (chg->use_bq_pump) {
-			if (chg->pps_thermal_level < 0)
-					chg->pps_thermal_level = chg->system_temp_level;
-			pr_err("chg->pps_thermal_level=%d,chg->system_temp_level=%d\n", chg->pps_thermal_level, chg->system_temp_level);
-			thermal_fcc_ua =
-				chg->thermal_fcc_pps_cp[chg->pps_thermal_level];
+			if (chg->low_fast_ps_fast_mode &&
+					chg->low_fast_ffc_ua >= LOW_FAST_MIN_FCC_UA) {
+				thermal_fcc_ua = chg->low_fast_ffc_ua;
+			} else {
+				if (chg->pps_thermal_level < 0)
+					chg->pps_thermal_level =
+						chg->system_temp_level;
+				pr_err("chg->pps_thermal_level=%d,chg->system_temp_level=%d\n",
+					chg->pps_thermal_level,
+					chg->system_temp_level);
+				thermal_fcc_ua =
+					chg->thermal_fcc_pps_cp[
+						chg->pps_thermal_level];
+			}
 		} else {
 			if (chg->cp_reason == POWER_SUPPLY_CP_PPS) {
 				thermal_fcc_ua =
@@ -3171,7 +3190,12 @@ static int smblib_therm_charging(struct smb_charger *chg)
 		if (rc < 0)
 			pr_err("Couldn't disable USB thermal ICL vote rc=%d\n",
 				rc);
-		rc = vote(chg->fcc_votable, THERMAL_DAEMON_VOTER, false, 0);
+		if (chg->low_fast_ps_fast_mode &&
+				chg->low_fast_ffc_ua >= LOW_FAST_MIN_FCC_UA)
+			rc = vote(chg->fcc_votable, THERMAL_DAEMON_VOTER, true,
+					chg->low_fast_ffc_ua);
+		else
+			rc = vote(chg->fcc_votable, THERMAL_DAEMON_VOTER, false, 0);
 		if (rc < 0)
 			pr_err("Couldn't disable USB thermal ICL vote rc=%d\n",
 				rc);
@@ -3313,6 +3337,328 @@ int smblib_set_prop_system_temp_level(struct smb_charger *chg,
 #endif
 	return 0;
 }
+
+#ifdef CONFIG_THERMAL
+static int smblib_low_fast_table_levels(struct smb_charger *chg)
+{
+	return chg->low_fast_thermal_levels;
+}
+
+static int *smblib_low_fast_table(struct smb_charger *chg)
+{
+	if (chg->thermal_fcc_pps_cp_fast)
+		return chg->thermal_fcc_pps_cp_fast;
+
+	return chg->thermal_fcc_pps_cp;
+}
+
+static int smblib_low_fast_max_ua(struct smb_charger *chg)
+{
+	int *table = smblib_low_fast_table(chg);
+	int levels = smblib_low_fast_table_levels(chg);
+	int i, max_ua = 0;
+
+	if (!table || levels <= 0)
+		return 0;
+
+	for (i = 0; i < levels; i++) {
+		if (table[i] > max_ua)
+			max_ua = table[i];
+	}
+
+	return max_ua;
+}
+
+static int smblib_low_fast_table_ua(struct smb_charger *chg, int level)
+{
+	int *table = smblib_low_fast_table(chg);
+	int levels = smblib_low_fast_table_levels(chg);
+
+	if (!table || levels <= 0)
+		return 0;
+
+	if (level < 0)
+		level = 0;
+	if (level >= levels)
+		level = levels - 1;
+
+	return table[level];
+}
+
+static void smblib_low_fast_exit(struct smb_charger *chg, bool restore)
+{
+	bool was_fast = chg->low_fast_ps_fast_mode;
+
+	chg->low_fast_ps_fast_mode = false;
+	chg->low_fast_active = false;
+	chg->low_fast_ffc_ua = 0;
+
+	if (was_fast && restore) {
+		if (chg->fcc_votable)
+			vote(chg->fcc_votable, THERMAL_DAEMON_VOTER, false, 0);
+		if (chg->system_temp_level >= 0 &&
+				chg->system_temp_level < MAX_TEMP_LEVEL) {
+			chg->pps_thermal_level = chg->system_temp_level;
+			smblib_therm_charging(chg);
+		}
+	}
+}
+
+static bool smblib_low_fast_screen_allows(struct smb_charger *chg,
+					bool screen_on)
+{
+	if (!screen_on) {
+		chg->low_fast_screen_tracked = false;
+		return true;
+	}
+
+	if (!chg->low_fast_screen_tracked) {
+		chg->low_fast_screen_tracked = true;
+		chg->low_fast_screen_on_jiffies = jiffies;
+		return true;
+	}
+
+	return time_before(jiffies, chg->low_fast_screen_on_jiffies +
+			msecs_to_jiffies(LOW_FAST_SCREEN_GRACE_MS));
+}
+
+static void smblib_low_fast_monitor(struct smb_charger *chg)
+{
+	union power_supply_propval pval = {0,};
+	int soc = -1, board_temp, level = chg->system_temp_level;
+	int max_ua, ffc_ma, base_ma, max_ma;
+	bool screen_on, eligible, fast_flag, was_fast;
+	int fcc_ua, old_fcc_ua;
+
+	if (smblib_get_prop_from_bms(chg, POWER_SUPPLY_PROP_CAPACITY,
+					&pval) == 0)
+		soc = pval.intval;
+
+	board_temp = thermal_message_get_board_sensor_temp();
+	screen_on = thermal_message_get_screen_state() ? true : false;
+
+	if (level < 0 || level >= MAX_TEMP_LEVEL) {
+		if (chg->low_fast_active || chg->low_fast_ps_fast_mode)
+			smblib_low_fast_exit(chg, true);
+		return;
+	}
+
+	eligible = chg->use_bq_pump &&
+		chg->pd_active == POWER_SUPPLY_PD_PPS_ACTIVE &&
+		chg->real_charger_type == POWER_SUPPLY_TYPE_USB_PD &&
+		chg->low_fast_plugin_flag &&
+		soc >= 0 && soc <= LOW_FAST_SOC_LIMIT;
+
+	if (!eligible) {
+		if (chg->low_fast_active || chg->low_fast_ps_fast_mode) {
+			pr_info("smart_chg: low_fast exit (pps=%d type=%d soc=%d plugin=%d)\n",
+				chg->pd_active, chg->real_charger_type, soc,
+				chg->low_fast_plugin_flag);
+			smblib_low_fast_exit(chg, true);
+		}
+		chg->low_fast_last_level = level;
+		return;
+	}
+
+	fast_flag = smblib_low_fast_screen_allows(chg, screen_on);
+
+	/* avoid board temperature rising too fast around hot thermal levels */
+	if ((chg->low_fast_last_level == 8) && (level == 7) &&
+			(board_temp > LOW_FAST_HOT_TEMP)) {
+		chg->low_fast_hot_flag = true;
+		fast_flag = false;
+	} else if ((chg->low_fast_last_level == 7) &&
+			((level == 7) || (level == 8)) &&
+			chg->low_fast_hot_flag &&
+			(board_temp > LOW_FAST_HOT_TEMP)) {
+		fast_flag = false;
+	} else {
+		chg->low_fast_hot_flag = false;
+	}
+
+	if (board_temp > LOW_FAST_EXIT_TEMP) {
+		fast_flag = false;
+	}
+
+	if (fast_flag) {
+		max_ua = smblib_low_fast_max_ua(chg);
+		if (max_ua < LOW_FAST_MIN_FCC_UA) {
+			fast_flag = false;
+		} else {
+			base_ma = smblib_low_fast_table_ua(chg, level) / 1000;
+			max_ma = max_ua / 1000;
+			ffc_ma = base_ma;
+
+			if ((soc > 38) && (board_temp > 380)) {
+				if (base_ma >= 5450)
+					ffc_ma = base_ma - 3300;
+				else
+					ffc_ma = LOW_FAST_MIN_FCC_MA;
+			} else if ((soc > 35) && (board_temp > 390)) {
+				if (base_ma >= 3950)
+					ffc_ma = base_ma - 1800;
+				else
+					ffc_ma = LOW_FAST_MIN_FCC_MA;
+			} else if ((soc > 30) && (board_temp > 409)) {
+				if (base_ma >= 3150)
+					ffc_ma = base_ma - 2000;
+				else
+					ffc_ma = LOW_FAST_MIN_FCC_MA;
+			} else if ((soc < 30) && (board_temp > 409)) {
+				if (base_ma >= 3150)
+					ffc_ma = base_ma - 1000;
+				else
+					ffc_ma = LOW_FAST_MIN_FCC_MA;
+			} else if ((soc > 30) && (soc < 39) &&
+					(board_temp < 389)) {
+				ffc_ma = base_ma + 2000;
+			} else if ((soc <= 30) && (board_temp < 366)) {
+				ffc_ma = base_ma + 2000;
+			}
+
+			if (ffc_ma > max_ma)
+				ffc_ma = max_ma;
+			if (ffc_ma < 0)
+				ffc_ma = 0;
+
+			fcc_ua = ffc_ma * 1000;
+			was_fast = chg->low_fast_ps_fast_mode;
+			old_fcc_ua = chg->low_fast_ffc_ua;
+			chg->low_fast_ffc_ua = fcc_ua;
+			chg->low_fast_active = true;
+			chg->low_fast_ps_fast_mode = true;
+
+			smblib_therm_charging(chg);
+			if (!was_fast || old_fcc_ua != fcc_ua)
+				pr_info("smart_chg: low_fast active soc=%d board_temp=%d level=%d fcc=%d\n",
+					soc, board_temp, level, fcc_ua);
+		}
+	}
+
+	if (!fast_flag || !chg->low_fast_ps_fast_mode) {
+		if (chg->low_fast_active || chg->low_fast_ps_fast_mode) {
+			pr_info("smart_chg: low_fast exit fast soc=%d board_temp=%d level=%d screen=%d\n",
+				soc, board_temp, level, screen_on);
+			smblib_low_fast_exit(chg, true);
+		}
+	}
+
+	chg->low_fast_last_level = level;
+}
+
+static void smblib_low_fast_work(struct work_struct *work)
+{
+	struct smb_charger *chg = container_of(work, struct smb_charger,
+						low_fast_work.work);
+
+	if (!READ_ONCE(chg->low_fast_enabled)) {
+		smblib_low_fast_exit(chg, true);
+		return;
+	}
+
+	smblib_low_fast_monitor(chg);
+
+	if (READ_ONCE(chg->low_fast_enabled) && chg->low_fast_usb_present)
+		schedule_delayed_work(&chg->low_fast_work, HZ);
+}
+
+static void smblib_low_fast_usb_plugin(struct smb_charger *chg,
+					bool vbus_rising)
+{
+	union power_supply_propval pval = {0,};
+	int rc;
+
+	if (chg->low_fast_usb_present == vbus_rising)
+		return;
+
+	chg->low_fast_usb_present = vbus_rising;
+
+	if (vbus_rising) {
+		rc = smblib_get_prop_from_bms(chg,
+				POWER_SUPPLY_PROP_CAPACITY, &pval);
+		if (rc < 0)
+			pval.intval = -1;
+
+		chg->low_fast_plugin_flag =
+			(pval.intval >= 0 &&
+			 pval.intval <= LOW_FAST_PLUGIN_SOC &&
+			 thermal_message_get_board_sensor_temp() <=
+					LOW_FAST_PLUGIN_TEMP);
+		chg->low_fast_last_level = chg->system_temp_level;
+		chg->low_fast_hot_flag = false;
+		chg->low_fast_screen_tracked = false;
+		pr_info("smart_chg: low_fast plug soc=%d board_temp=%d plugin=%d\n",
+			pval.intval, thermal_message_get_board_sensor_temp(),
+			chg->low_fast_plugin_flag);
+	} else {
+		chg->low_fast_plugin_flag = false;
+		smblib_low_fast_exit(chg, true);
+		chg->low_fast_hot_flag = false;
+		chg->low_fast_screen_tracked = false;
+	}
+
+	if (vbus_rising && READ_ONCE(chg->low_fast_enabled))
+		schedule_delayed_work(&chg->low_fast_work, 0);
+}
+
+void smblib_set_low_fast(struct smb_charger *chg, bool enable)
+{
+	if (!chg)
+		return;
+
+	if (READ_ONCE(chg->low_fast_enabled) == enable)
+		return;
+
+	WRITE_ONCE(chg->low_fast_enabled, enable);
+
+	if (enable) {
+		union power_supply_propval pval = {0,};
+		int soc = -1;
+		bool usb_present = chg->low_fast_usb_present;
+
+		if (!usb_present && chg->usb_psy &&
+				power_supply_get_property(chg->usb_psy,
+					POWER_SUPPLY_PROP_PRESENT, &pval) == 0)
+			usb_present = !!pval.intval;
+
+		if (usb_present && !chg->low_fast_plugin_flag) {
+			chg->low_fast_usb_present = true;
+			if (smblib_get_prop_from_bms(chg,
+					POWER_SUPPLY_PROP_CAPACITY, &pval) == 0)
+				soc = pval.intval;
+			chg->low_fast_plugin_flag =
+				(soc >= 0 && soc <= LOW_FAST_PLUGIN_SOC &&
+				 thermal_message_get_board_sensor_temp() <=
+					LOW_FAST_PLUGIN_TEMP);
+		}
+
+		chg->low_fast_last_level = chg->system_temp_level;
+		chg->low_fast_hot_flag = false;
+		chg->low_fast_screen_tracked = false;
+		pr_info("smart_chg: low_fast enabled\n");
+		schedule_delayed_work(&chg->low_fast_work, 0);
+	} else {
+		cancel_delayed_work_sync(&chg->low_fast_work);
+		smblib_low_fast_exit(chg, true);
+		chg->low_fast_hot_flag = false;
+		chg->low_fast_screen_tracked = false;
+		pr_info("smart_chg: low_fast disabled\n");
+	}
+}
+#else
+static void smblib_low_fast_work(struct work_struct *work)
+{
+}
+
+static void smblib_low_fast_usb_plugin(struct smb_charger *chg,
+					bool vbus_rising)
+{
+}
+
+void smblib_set_low_fast(struct smb_charger *chg, bool enable)
+{
+}
+#endif
 
 int smblib_set_prop_input_current_limited(struct smb_charger *chg,
 				const union power_supply_propval *val)
@@ -6782,6 +7128,7 @@ void smblib_usb_plugin_hard_reset_locked(struct smb_charger *chg)
 							true, 1500000);
 	}
 
+	smblib_low_fast_usb_plugin(chg, vbus_rising);
 	power_supply_changed(chg->usb_psy);
 	smblib_dbg(chg, PR_OEM, "IRQ: usbin-plugin %s\n",
 					vbus_rising ? "attached" : "detached");
@@ -6920,6 +7267,8 @@ void smblib_usb_plugin_locked(struct smb_charger *chg)
 
 	vote(chg->temp_change_irq_disable_votable, DEFAULT_VOTER,
 						!vbus_rising, 0);
+
+	smblib_low_fast_usb_plugin(chg, vbus_rising);
 
 	power_supply_changed(chg->usb_psy);
 	if (chg->dual_role)
@@ -10012,6 +10361,7 @@ int smblib_init(struct smb_charger *chg)
 					smblib_dual_role_check_work);
 	INIT_DELAYED_WORK(&chg->pr_swap_detach_work,
 					smblib_pr_swap_detach_work);
+	INIT_DELAYED_WORK(&chg->low_fast_work, smblib_low_fast_work);
 	if (chg->use_bq_pump) {
 		INIT_DELAYED_WORK(&chg->reduce_fcc_work, reduce_fcc_work);
 		INIT_DELAYED_WORK(&chg->thermal_setting_work, smblib_thermal_setting_work);
@@ -10193,6 +10543,7 @@ int smblib_deinit(struct smb_charger *chg)
 		cancel_delayed_work_sync(&chg->six_pin_batt_step_chg_work);
 		cancel_delayed_work_sync(&chg->role_reversal_check);
 		cancel_delayed_work_sync(&chg->pr_swap_detach_work);
+		cancel_delayed_work_sync(&chg->low_fast_work);
 		power_supply_unreg_notifier(&chg->nb);
 		smblib_destroy_votables(chg);
 		qcom_step_chg_deinit();

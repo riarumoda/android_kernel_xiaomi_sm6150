@@ -28,4 +28,11 @@ int qcom_batt_init(struct charger_param *param);
 void qcom_batt_deinit(void);
 int qcom_batt_batt_sysfs_create(struct power_supply *batt_psy);
 void qcom_batt_batt_sysfs_remove(struct power_supply *batt_psy);
+#if IS_ENABLED(CONFIG_QPNP_SMB5)
+void qcom_smb5_set_low_fast(bool enable);
+#else
+static inline void qcom_smb5_set_low_fast(bool enable)
+{
+}
+#endif
 #endif /* __BATTERY_H */

@@ -581,6 +581,7 @@ static ssize_t smart_chg_store(struct class *c, struct class_attribute *attr,
 
 		switch (func) {
 		case SMART_CHG_NAVIGATION:
+		case SMART_CHG_LOW_FAST:
 		case SMART_CHG_ENDURANCE_PRO:
 			chip->smart_charge[func].en_ret = en_ret;
 			chip->smart_charge[func].func_val = func_val;
@@ -2229,6 +2230,7 @@ static void qcom_batt_update_smart_chg(struct pl_data *chip)
 	bool nav_stop, end_stop, night_stop, stop_stop;
 	int soc = -1;
 	bool nav_en = false, end_en = false, night_en = false;
+	bool low_fast_en = false;
 	bool stop_en = false;
 	int nav_val = 0, end_val = 0;
 
@@ -2247,6 +2249,7 @@ static void qcom_batt_update_smart_chg(struct pl_data *chip)
 	nav_val = chip->smart_charge[SMART_CHG_NAVIGATION].func_val;
 	end_en = chip->smart_charge[SMART_CHG_ENDURANCE_PRO].en_ret;
 	end_val = chip->smart_charge[SMART_CHG_ENDURANCE_PRO].func_val;
+	low_fast_en = chip->smart_charge[SMART_CHG_LOW_FAST].en_ret;
 	night_en = chip->night_charging;
 	stop_en = chip->handle_stop_charging;
 
@@ -2291,6 +2294,7 @@ static void qcom_batt_update_smart_chg(struct pl_data *chip)
 
 	mutex_unlock(&chip->smart_lock);
 
+	qcom_smb5_set_low_fast(low_fast_en);
 	qcom_batt_vote_charge_stop(CHG_NAVIGATION_VOTER, nav_stop);
 	qcom_batt_vote_charge_stop(ENDURANCE_PRO_VOTER, end_stop);
 	qcom_batt_vote_charge_stop(NIGHT_CHARGING_VOTER, night_stop);
