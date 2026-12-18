@@ -5502,10 +5502,6 @@ int dsi_panel_set_nolp(struct dsi_panel *panel)
 		rc = dsi_panel_set_backlight(panel, panel->last_bl_lvl);
 	}
 
-	rc = dsi_panel_set_doze_status(panel, false);
-	if (rc)
-		pr_err("unable to set doze off\n");
-
 	restore_backlight = panel->in_aod && panel->aod_saved_bl_lvl;
 	mutex_unlock(&panel->panel_lock);
 
