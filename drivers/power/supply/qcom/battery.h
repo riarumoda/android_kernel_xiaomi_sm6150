@@ -13,6 +13,8 @@
 #ifndef __BATTERY_H
 #define __BATTERY_H
 
+struct power_supply;
+
 struct charger_param {
 	u32 fcc_step_delay_ms;
 	u32 fcc_step_size_ua;
@@ -24,4 +26,6 @@ struct charger_param {
 
 int qcom_batt_init(struct charger_param *param);
 void qcom_batt_deinit(void);
+int qcom_batt_batt_sysfs_create(struct power_supply *batt_psy);
+void qcom_batt_batt_sysfs_remove(struct power_supply *batt_psy);
 #endif /* __BATTERY_H */

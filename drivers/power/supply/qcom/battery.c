@@ -15,7 +15,11 @@
 
 #include <linux/device.h>
 #include <linux/delay.h>
+#include <linux/bitops.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
+#include <linux/string.h>
+#include <linux/sysfs.h>
 #include <linux/platform_device.h>
 #include <linux/regmap.h>
 #include <linux/power_supply.h>
@@ -51,6 +55,32 @@
 #define FCC_VOTER			"FCC_VOTER"
 #define MAIN_FCC_VOTER			"MAIN_FCC_VOTER"
 #define PD_VOTER			"PD_VOTER"
+#define CHG_NAVIGATION_VOTER		"CHG_NAVIGATION_VOTER"
+#define ENDURANCE_PRO_VOTER		"ENDURANCE_PRO_VOTER"
+#define NIGHT_CHARGING_VOTER		"NIGHT_CHARGING_VOTER"
+#define HANDLE_STOP_CHARGING_VOTER	"HANDLE_STOP_CHARGING_VOTER"
+
+#define SMART_CHG_NAVIGATION_HYST	5
+#define SMART_CHG_ENDURANCE_EXIT_SOC	75
+#define SMART_CHG_NIGHT_STOP_SOC	80
+#define SMART_CHG_NIGHT_EXIT_SOC	75
+
+enum smart_chg_functype {
+	SMART_CHG_STATUS_FLAG = 0,
+	SMART_CHG_FEATURE_MIN_NUM = 1,
+	SMART_CHG_NAVIGATION = 1,
+	SMART_CHG_OUTDOOR_CHARGE,
+	SMART_CHG_LOW_FAST = 3,
+	SMART_CHG_ENDURANCE_PRO,
+	SMART_CHG_BYPASS = 10,
+	SMART_CHG_FEATURE_MAX_NUM = 15,
+};
+
+struct smart_chg_func {
+	bool			en_ret;
+	int			active_status;
+	int			func_val;
+};
 
 struct pl_data {
 	int			pl_mode;
@@ -109,6 +139,18 @@ struct pl_data {
 	int			main_fcc_max;
 	u32			float_voltage_uv;
 	enum power_supply_type	charger_type;
+	struct smart_chg_func	smart_charge[SMART_CHG_FEATURE_MAX_NUM + 1];
+	int			smart_chg_cmd;
+	int			smart_batt;
+	int			smart_fv;
+	bool			night_charging;
+	bool			night_charging_flag;
+	bool			navigation_active;
+	bool			endurance_active;
+	bool			handle_stop_charging;
+	bool			night_sysfs_created;
+	struct power_supply	*night_batt_psy;
+	struct mutex		smart_lock;
 	/* debugfs directory */
 	struct dentry		*dfs_root;
 
@@ -144,6 +186,10 @@ enum {
 	RESTRICT_CHG_ENABLE,
 	RESTRICT_CHG_CURRENT,
 	FCC_STEPPING_IN_PROGRESS,
+	SMART_CHG_CMD,
+	SMART_BATT_OFFSET,
+	SMART_FV_OFFSET,
+	HANDLE_STOP_CHARGING_ATTR,
 };
 
 enum {
@@ -470,6 +516,272 @@ static void split_settled(struct pl_data *chip)
 	chip->pl_settled_ua = slave_ua;
 }
 
+static void qcom_batt_update_smart_chg(struct pl_data *chip);
+
+static void qcom_batt_vote_charge_stop(const char *voter, bool stop)
+{
+	struct votable *chg_dis = find_votable("CHG_DISABLE");
+	struct votable *cp_dis = find_votable("CP_DISABLE");
+
+	if (chg_dis)
+		vote(chg_dis, voter, stop, 0);
+	if (cp_dis)
+		vote(cp_dis, voter, stop, 0);
+}
+
+static ssize_t smart_chg_show(struct class *c, struct class_attribute *attr,
+			char *buf)
+{
+	struct pl_data *chip = container_of(c, struct pl_data,
+			qcom_batt_class);
+	int cmd;
+
+	mutex_lock(&chip->smart_lock);
+	cmd = chip->smart_chg_cmd;
+	mutex_unlock(&chip->smart_lock);
+
+	return snprintf(buf, PAGE_SIZE, "%d\n", cmd);
+}
+
+static ssize_t smart_chg_store(struct class *c, struct class_attribute *attr,
+			const char *buf, size_t count)
+{
+	struct pl_data *chip = container_of(c, struct pl_data,
+			qcom_batt_class);
+	int val, bit_pos, i, status;
+	bool en_ret;
+	unsigned long func_type;
+	int func_val;
+
+	if (buf[0] == '0') {
+		if (kstrtoint(buf, 16, &val))
+			return -EINVAL;
+	} else {
+		if (kstrtoint(buf, 10, &val))
+			return -EINVAL;
+	}
+
+	if (val < 0)
+		return -EINVAL;
+
+	en_ret = val & 0x1;
+	func_type = (val & 0xFFFE) >> 1;
+	func_val = val >> 16;
+
+	mutex_lock(&chip->smart_lock);
+
+	bit_pos = find_first_bit(&func_type, SMART_CHG_FEATURE_MAX_NUM);
+	if (bit_pos == SMART_CHG_FEATURE_MAX_NUM ||
+	    find_next_bit(&func_type, SMART_CHG_FEATURE_MAX_NUM,
+			bit_pos + 1) != SMART_CHG_FEATURE_MAX_NUM) {
+		pr_info("smart_chg: invalid function type for 0x%x\n", val);
+		chip->smart_charge[SMART_CHG_STATUS_FLAG].en_ret = true;
+	} else {
+		int func = ++bit_pos;
+
+		switch (func) {
+		case SMART_CHG_NAVIGATION:
+		case SMART_CHG_ENDURANCE_PRO:
+			chip->smart_charge[func].en_ret = en_ret;
+			chip->smart_charge[func].func_val = func_val;
+			chip->smart_charge[SMART_CHG_STATUS_FLAG].en_ret = false;
+			break;
+		default:
+			pr_info("smart_chg: unsupported function %d\n", func);
+			chip->smart_charge[SMART_CHG_STATUS_FLAG].en_ret = true;
+			break;
+		}
+	}
+
+	status = chip->smart_charge[SMART_CHG_STATUS_FLAG].en_ret ? 1 : 0;
+	for (i = SMART_CHG_FEATURE_MIN_NUM;
+	     i <= SMART_CHG_FEATURE_MAX_NUM; i++) {
+		if (chip->smart_charge[i].en_ret)
+			status |= BIT(i);
+	}
+	chip->smart_chg_cmd = status;
+	chip->smart_charge[SMART_CHG_STATUS_FLAG].en_ret = status & 0x1;
+	chip->smart_charge[SMART_CHG_STATUS_FLAG].active_status =
+						(status & 0xFFFE) >> 1;
+
+	mutex_unlock(&chip->smart_lock);
+
+	qcom_batt_update_smart_chg(chip);
+
+	return count;
+}
+static CLASS_ATTR_RW(smart_chg);
+
+static ssize_t smart_batt_show(struct class *c, struct class_attribute *attr,
+			char *buf)
+{
+	struct pl_data *chip = container_of(c, struct pl_data,
+			qcom_batt_class);
+
+	return snprintf(buf, PAGE_SIZE, "%d\n", READ_ONCE(chip->smart_batt));
+}
+
+static ssize_t smart_batt_store(struct class *c, struct class_attribute *attr,
+			const char *buf, size_t count)
+{
+	struct pl_data *chip = container_of(c, struct pl_data,
+			qcom_batt_class);
+	int val;
+
+	if (kstrtoint(buf, 10, &val) || val < 0)
+		return -EINVAL;
+
+	WRITE_ONCE(chip->smart_batt, val);
+	if (chip->fv_votable)
+		rerun_election(chip->fv_votable);
+
+	return count;
+}
+static CLASS_ATTR_RW(smart_batt);
+
+static ssize_t smart_fv_show(struct class *c, struct class_attribute *attr,
+			char *buf)
+{
+	struct pl_data *chip = container_of(c, struct pl_data,
+			qcom_batt_class);
+
+	return snprintf(buf, PAGE_SIZE, "%d\n", READ_ONCE(chip->smart_fv));
+}
+
+static ssize_t smart_fv_store(struct class *c, struct class_attribute *attr,
+			const char *buf, size_t count)
+{
+	struct pl_data *chip = container_of(c, struct pl_data,
+			qcom_batt_class);
+	int val;
+
+	if (kstrtoint(buf, 10, &val) || val < 0)
+		return -EINVAL;
+
+	WRITE_ONCE(chip->smart_fv, val);
+	if (chip->fv_votable)
+		rerun_election(chip->fv_votable);
+
+	return count;
+}
+static CLASS_ATTR_RW(smart_fv);
+
+static ssize_t handle_stop_charging_show(struct class *c,
+			struct class_attribute *attr, char *buf)
+{
+	struct pl_data *chip = container_of(c, struct pl_data,
+			qcom_batt_class);
+	bool val;
+
+	mutex_lock(&chip->smart_lock);
+	val = chip->handle_stop_charging;
+	mutex_unlock(&chip->smart_lock);
+
+	return snprintf(buf, PAGE_SIZE, "%d\n", val ? 1 : 0);
+}
+
+static ssize_t handle_stop_charging_store(struct class *c,
+			struct class_attribute *attr, const char *buf,
+			size_t count)
+{
+	struct pl_data *chip = container_of(c, struct pl_data,
+			qcom_batt_class);
+	int val;
+
+	if (kstrtoint(buf, 10, &val))
+		return -EINVAL;
+
+	mutex_lock(&chip->smart_lock);
+	chip->handle_stop_charging = !!val;
+	mutex_unlock(&chip->smart_lock);
+
+	qcom_batt_update_smart_chg(chip);
+
+	return count;
+}
+static CLASS_ATTR_RW(handle_stop_charging);
+
+static ssize_t night_charging_show(struct device *dev,
+			struct device_attribute *attr, char *buf)
+{
+	struct pl_data *chip = the_chip;
+	bool val;
+
+	if (!chip)
+		return -ENODEV;
+
+	mutex_lock(&chip->smart_lock);
+	val = chip->night_charging;
+	mutex_unlock(&chip->smart_lock);
+
+	return snprintf(buf, PAGE_SIZE, "%d\n", val ? 1 : 0);
+}
+
+static ssize_t night_charging_store(struct device *dev,
+			struct device_attribute *attr, const char *buf,
+			size_t count)
+{
+	struct pl_data *chip = the_chip;
+	bool val;
+	int rc;
+
+	if (!chip)
+		return -ENODEV;
+
+	rc = kstrtobool(buf, &val);
+	if (rc)
+		return rc;
+
+	mutex_lock(&chip->smart_lock);
+	chip->night_charging = val;
+	mutex_unlock(&chip->smart_lock);
+
+	qcom_batt_update_smart_chg(chip);
+
+	return count;
+}
+static DEVICE_ATTR_RW(night_charging);
+
+int qcom_batt_batt_sysfs_create(struct power_supply *batt_psy)
+{
+	struct pl_data *chip = the_chip;
+	int rc;
+
+	if (!chip || IS_ERR_OR_NULL(batt_psy))
+		return -ENODEV;
+
+	if (chip->night_sysfs_created)
+		return 0;
+
+	rc = sysfs_create_file(&batt_psy->dev.kobj,
+			&dev_attr_night_charging.attr);
+	if (rc < 0) {
+		pr_err("Couldn't create night_charging sysfs rc=%d\n", rc);
+		return rc;
+	}
+
+	chip->night_batt_psy = batt_psy;
+	chip->night_sysfs_created = true;
+	return 0;
+}
+
+void qcom_batt_batt_sysfs_remove(struct power_supply *batt_psy)
+{
+	struct pl_data *chip = the_chip;
+
+	if (!chip || !chip->night_sysfs_created)
+		return;
+
+	if (IS_ERR_OR_NULL(batt_psy))
+		batt_psy = chip->night_batt_psy;
+
+	if (!IS_ERR_OR_NULL(batt_psy))
+		sysfs_remove_file(&batt_psy->dev.kobj,
+				&dev_attr_night_charging.attr);
+	chip->night_batt_psy = NULL;
+	chip->night_sysfs_created = false;
+}
+
 static ssize_t version_show(struct class *c, struct class_attribute *attr,
 			char *buf)
 {
@@ -608,6 +920,11 @@ static struct attribute *batt_class_attrs[] = {
 	[RESTRICT_CHG_CURRENT]	= &class_attr_restrict_cur.attr,
 	[FCC_STEPPING_IN_PROGRESS]
 				= &class_attr_fcc_stepping_in_progress.attr,
+	[SMART_CHG_CMD]		= &class_attr_smart_chg.attr,
+	[SMART_BATT_OFFSET]	= &class_attr_smart_batt.attr,
+	[SMART_FV_OFFSET]	= &class_attr_smart_fv.attr,
+	[HANDLE_STOP_CHARGING_ATTR]
+				= &class_attr_handle_stop_charging.attr,
 	NULL,
 };
 ATTRIBUTE_GROUPS(batt_class);
@@ -1228,6 +1545,20 @@ static int pl_fv_vote_callback(struct votable *votable, void *data,
 
 	if (!chip->main_psy)
 		return 0;
+
+	{
+		int offset_mv = max(READ_ONCE(chip->smart_batt),
+					READ_ONCE(chip->smart_fv));
+
+		if (offset_mv > 0) {
+			u64 offset_uv = (u64)offset_mv * 1000;
+
+			if (offset_uv >= (u64)fv_uv)
+				fv_uv = 0;
+			else
+				fv_uv -= (int)offset_uv;
+		}
+	}
 
 	pval.intval = fv_uv;
 
@@ -1892,6 +2223,80 @@ static void handle_usb_change(struct pl_data *chip)
 	}
 }
 
+static void qcom_batt_update_smart_chg(struct pl_data *chip)
+{
+	union power_supply_propval pval = {0, };
+	bool nav_stop, end_stop, night_stop, stop_stop;
+	int soc = -1;
+	bool nav_en = false, end_en = false, night_en = false;
+	bool stop_en = false;
+	int nav_val = 0, end_val = 0;
+
+	if (!chip)
+		return;
+
+	if (is_batt_available(chip)) {
+		if (!power_supply_get_property(chip->batt_psy,
+				POWER_SUPPLY_PROP_CAPACITY, &pval))
+			soc = pval.intval;
+	}
+
+	mutex_lock(&chip->smart_lock);
+
+	nav_en = chip->smart_charge[SMART_CHG_NAVIGATION].en_ret;
+	nav_val = chip->smart_charge[SMART_CHG_NAVIGATION].func_val;
+	end_en = chip->smart_charge[SMART_CHG_ENDURANCE_PRO].en_ret;
+	end_val = chip->smart_charge[SMART_CHG_ENDURANCE_PRO].func_val;
+	night_en = chip->night_charging;
+	stop_en = chip->handle_stop_charging;
+
+	if (!nav_en)
+		chip->navigation_active = false;
+
+	if (!end_en)
+		chip->endurance_active = false;
+
+	if (!night_en)
+		chip->night_charging_flag = false;
+
+	if (soc >= 0) {
+		if (nav_en && soc >= nav_val)
+			chip->navigation_active = true;
+		else if (chip->navigation_active &&
+			 (soc <= nav_val - SMART_CHG_NAVIGATION_HYST))
+			chip->navigation_active = false;
+
+		if (end_en && soc >= end_val)
+			chip->endurance_active = true;
+		else if (chip->endurance_active &&
+			 (soc <= SMART_CHG_ENDURANCE_EXIT_SOC))
+			chip->endurance_active = false;
+
+		if (night_en && soc >= SMART_CHG_NIGHT_STOP_SOC)
+			chip->night_charging_flag = true;
+		else if (chip->night_charging_flag &&
+			 (soc <= SMART_CHG_NIGHT_EXIT_SOC))
+			chip->night_charging_flag = false;
+	}
+
+	chip->smart_charge[SMART_CHG_NAVIGATION].active_status =
+					chip->navigation_active;
+	chip->smart_charge[SMART_CHG_ENDURANCE_PRO].active_status =
+					chip->endurance_active;
+
+	nav_stop = chip->navigation_active;
+	end_stop = chip->endurance_active;
+	night_stop = chip->night_charging_flag;
+	stop_stop = stop_en;
+
+	mutex_unlock(&chip->smart_lock);
+
+	qcom_batt_vote_charge_stop(CHG_NAVIGATION_VOTER, nav_stop);
+	qcom_batt_vote_charge_stop(ENDURANCE_PRO_VOTER, end_stop);
+	qcom_batt_vote_charge_stop(NIGHT_CHARGING_VOTER, night_stop);
+	qcom_batt_vote_charge_stop(HANDLE_STOP_CHARGING_VOTER, stop_stop);
+}
+
 static void status_change_work(struct work_struct *work)
 {
 	struct pl_data *chip = container_of(work,
@@ -1915,6 +2320,8 @@ static void status_change_work(struct work_struct *work)
 		return;
 
 	is_parallel_available(chip);
+
+	qcom_batt_update_smart_chg(chip);
 
 	handle_usb_change(chip);
 	handle_main_charge_type(chip);
@@ -1992,6 +2399,7 @@ int qcom_batt_init(struct charger_param *chg_param)
 	if (!chip)
 		return -ENOMEM;
 	chip->slave_pct = 50;
+	mutex_init(&chip->smart_lock);
 	chip->chg_param = chg_param;
 	pl_config_init(chip, chg_param->smb_version);
 	chip->restricted_current = DEFAULT_RESTRICTED_CURRENT_UA;
@@ -2131,6 +2539,7 @@ void qcom_batt_deinit(void)
 	cancel_work_sync(&chip->pl_disable_forever_work);
 	cancel_delayed_work_sync(&chip->fcc_stepper_work);
 
+	qcom_batt_batt_sysfs_remove(NULL);
 	power_supply_unreg_notifier(&chip->nb);
 	destroy_votable(chip->pl_enable_votable_indirect);
 	destroy_votable(chip->pl_awake_votable);

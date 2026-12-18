@@ -2538,6 +2538,12 @@ static int smb5_init_batt_psy(struct smb5 *chip)
 		return PTR_ERR(chg->batt_psy);
 	}
 
+	rc = qcom_batt_batt_sysfs_create(chg->batt_psy);
+	if (rc < 0) {
+		pr_err("Couldn't create battery charging sysfs rc=%d\n", rc);
+		rc = 0;
+	}
+
 	return rc;
 }
 
@@ -4456,6 +4462,7 @@ static int smb5_remove(struct platform_device *pdev)
 				BC1P2_SRC_DETECT_BIT, BC1P2_SRC_DETECT_BIT);
 
 	smb5_free_interrupts(chg);
+	qcom_batt_batt_sysfs_remove(chg->batt_psy);
 	smblib_deinit(chg);
 	platform_set_drvdata(pdev, NULL);
 	return 0;
