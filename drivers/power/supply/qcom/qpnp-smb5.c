@@ -268,6 +268,17 @@ module_param_named(
 	disable_thermal, disable_thermal, bool, 0600
 );
 
+/*
+ * Opt-in: treat QC3.5 adapters that advertise 18W as 27W class B so the
+ * charge pump uses the class B current limits. The adapter's own OCP is
+ * the limit if it cannot deliver; battery JEITA/step limits still apply.
+ * Toggle: /sys/module/qpnp_smb5/parameters/qc3p5_force_27w
+ */
+static bool qc3p5_force_27w = false;
+module_param_named(
+	qc3p5_force_27w, qc3p5_force_27w, bool, 0600
+);
+
 static int __mtbf_icl = 0;
 module_param_named(
 	mtbf_icl, __mtbf_icl, int, 0600
@@ -1279,9 +1290,12 @@ static int smb5_usb_get_prop(struct power_supply *psy,
 			val->intval = HVDCP3_NONE; /* 0: none hvdcp3 insert */
 		} else {
 			if (chg->real_charger_type == POWER_SUPPLY_TYPE_USB_HVDCP_3P5) {
-				if (chg->qc3p5_power_limit_w == 18)
+				if (chg->qc3p5_power_limit_w == 18 && !qc3p5_force_27w)
 					val->intval = HVDCP3P5_CLASSA_18W;
-				else if (chg->qc3p5_power_limit_w == 27)
+				else if (chg->qc3p5_power_limit_w == 18 ||
+						chg->qc3p5_power_limit_w == 27 ||
+						chg->qc3p5_power_limit_w == 40)
+					/* 40W adapters previously fell through to NONE */
 					val->intval = HVDCP3P5_CLASSB_27W;
 				else
 					val->intval = HVDCP3_NONE;
