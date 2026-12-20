@@ -1236,7 +1236,8 @@ static void vac_ov_control_work(struct work_struct *work)
     }
 
 teminate_work:
-    ln8000_enable_vac_ov(info, 1);
+    if (!info->usb_present || info->vbus_uV <= 10000000)
+        ln8000_enable_vac_ov(info, 1);
     info->vac_ov_work_on = 0;
 }
 
