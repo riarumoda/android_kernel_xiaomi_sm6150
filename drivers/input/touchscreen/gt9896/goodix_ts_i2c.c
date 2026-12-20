@@ -1389,12 +1389,39 @@ static int goodix_request_handler(struct goodix_ts_device *dev)
 	return r;
 }
 
+static bool goodix_q3_coords(struct goodix_ts_device *dev,
+		unsigned int x, unsigned int y)
+{
+	struct goodix_ts_board_data *bdata = &dev->board_data;
+	unsigned int temp;
+
+	if (!dev->aftermarket_panel || dev->q3_coords)
+		return dev->q3_coords;
+
+	if (bdata->swap_axis) {
+		temp = x;
+		x = y;
+		y = temp;
+	}
+	if ((bdata->panel_max_x &&
+	     x > bdata->panel_max_x + (bdata->panel_max_x >> 4)) ||
+	    (bdata->panel_max_y &&
+	     y > bdata->panel_max_y + (bdata->panel_max_y >> 4)))
+		dev->q3_coords = true;
+
+	return dev->q3_coords;
+}
+
 static void goodix_swap_coords(struct goodix_ts_device *dev,
 		unsigned int *coor_x, unsigned int *coor_y)
 {
 	unsigned int temp;
 	struct goodix_ts_board_data *bdata = &dev->board_data;
 
+	if (goodix_q3_coords(dev, *coor_x, *coor_y)) {
+		*coor_x >>= 3;
+		*coor_y >>= 3;
+	}
 	if (bdata->swap_axis) {
 		temp = *coor_x;
 		*coor_x = *coor_y;
@@ -1417,6 +1444,17 @@ static void goodix_parse_finger_nor(struct goodix_ts_device *dev,
 	u32 cur_finger_map = 0;
 	u8 *coor_data;
 	int i;
+
+	if (dev->aftermarket_panel && !dev->q3_coords) {
+		u8 *scan = &buf[IRQ_HEAD_LEN_NOR];
+
+		for (i = 0; i < touch_num; i++) {
+			goodix_q3_coords(dev,
+				le16_to_cpup((__be16 *)(scan + 1)),
+				le16_to_cpup((__be16 *)(scan + 3)));
+			scan += BYTES_PER_COORD;
+		}
+	}
 
 	coor_data = &buf[IRQ_HEAD_LEN_NOR];
 	for (i = 0; i < touch_num; i++) {
@@ -1482,6 +1520,16 @@ static void goodix_parse_finger_ys(struct goodix_ts_device *dev,
 	coor_data = &buf[IRQ_HEAD_LEN_YS];
 	core_data->fod_area = *(coor_data + touch_num * BYTES_PER_COORD + 2);
 	/*ts_info("fod_area = %d", core_data->fod_area);*/
+	if (dev->aftermarket_panel && !dev->q3_coords) {
+		u8 *scan = coor_data;
+
+		for (i = 0; i < touch_num; i++) {
+			goodix_q3_coords(dev,
+				be16_to_cpup((__be16 *)(scan + 2)),
+				be16_to_cpup((__be16 *)(scan + 4)));
+			scan += BYTES_PER_COORD;
+		}
+	}
 	for (i = 0; i < touch_num; i++) {
 		id = (coor_data[0] >> 4) & 0x0F;
 		if(id >= GOODIX_MAX_TOUCH){

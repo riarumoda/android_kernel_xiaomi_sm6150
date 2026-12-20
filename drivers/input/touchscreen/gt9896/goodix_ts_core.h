@@ -371,6 +371,7 @@ enum goodix_cfg_bin_state {
  * @hw_ops: hardware operations
  * @chip_version: firmware version infomation
  * @aftermarket_panel: IC carries a firmware/config we did not ship
+ * @q3_coords: aftermarket panel reports Q3 fixed-point coordinates
  * @sleep_cmd: sleep commang
  * @gesture_cmd: gesture command
  * @dev: device pointer,may be a i2c or spi device
@@ -392,6 +393,7 @@ struct goodix_ts_device {
 
 	struct goodix_ts_version chip_version;
 	bool aftermarket_panel;
+	bool q3_coords;
 	struct device *dev;
 };
 

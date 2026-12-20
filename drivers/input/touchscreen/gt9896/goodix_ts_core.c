@@ -2486,19 +2486,7 @@ int goodix_ts_stage2_init(struct goodix_ts_core *core_data)
 
 	/* send normal-cfg to firmware */
 	if (ts_dev->aftermarket_panel) {
-		/* Sending our config over the IC's own one kills touch on
-		 * aftermarket panels, and their NVM config reports coordinates
-		 * in Q3 fixed point (1/8 px).
-		 */
 		ts_info("aftermarket panel, skip send normal config");
-		if (ts_dev->board_data.panel_max_x &&
-		    ts_dev->board_data.panel_max_x < 4000)
-			ts_dev->board_data.panel_max_x =
-				ts_dev->board_data.panel_max_x * 8 + 7;
-		if (ts_dev->board_data.panel_max_y &&
-		    ts_dev->board_data.panel_max_y < 4000)
-			ts_dev->board_data.panel_max_y =
-				ts_dev->board_data.panel_max_y * 8 + 7;
 	} else {
 		r = ts_dev->hw_ops->send_config(ts_dev, &(ts_dev->normal_cfg));
 		if (r < 0)
