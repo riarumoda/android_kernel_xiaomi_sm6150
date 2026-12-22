@@ -28,6 +28,11 @@
 #define OVERCHARGE_VOTER	"OVERCHARGE_VOTER"
 #define BYPASS_CHG_VOTER	"BYPASS_CHG_VOTER"
 
+/* Keep the voltage guard above the pack's FFC float voltage */
+#define OVERCHARGE_FV_MARGIN_UV	50000
+#define OVERCHARGE_FV_HYST_UV	70000
+#define DEFAULT_MAX_FV_UV	4470000
+
 int oplus_bypass_chg_enable;
 int oplus_bypass_threshold = 80;
 int oplus_bypass_active;
@@ -1084,6 +1089,7 @@ static void handle_overcharge_protect(struct step_chg_info *chip)
 	struct votable *cp_disable_votable = find_votable("CP_DISABLE");
 	union power_supply_propval prop = {0, };
 	int soc, vbat_uv = 0, limit = charge_limit;
+	int max_fv_uv = DEFAULT_MAX_FV_UV;
 	bool usb_present;
 
 	usb_present = is_usb_available(chip) &&
@@ -1107,12 +1113,25 @@ static void handle_overcharge_protect(struct step_chg_info *chip)
 		    POWER_SUPPLY_PROP_VOLTAGE_NOW, &prop) == 0)
 		vbat_uv = prop.intval;
 
+	if (is_batt_available(chip) &&
+	    power_supply_get_property(chip->batt_psy,
+		    POWER_SUPPLY_PROP_VOLTAGE_MAX, &prop) == 0 &&
+	    prop.intval > 0)
+		max_fv_uv = prop.intval;
+
 	if (limit < 50 || limit > 100) {
 		overcharge_cut = false;
 	} else {
-		if (soc >= limit || vbat_uv >= 4460000)
+		/*
+		 * The pack legitimately charges up to its FFC float voltage
+		 * (4.47V on sweet).  Keep the overcharge cut-off above that
+		 * target, otherwise it fires while FC2 is still tapering and
+		 * makes usbpd-pm bounce between PPS and 5V charging.
+		 */
+		if (soc >= limit || vbat_uv >= max_fv_uv + OVERCHARGE_FV_MARGIN_UV)
 			overcharge_cut = true;
-		else if (overcharge_cut && soc <= (limit - 5) && vbat_uv < 4400000)
+		else if (overcharge_cut && soc <= (limit - 5) &&
+			 vbat_uv < max_fv_uv - OVERCHARGE_FV_HYST_UV)
 			overcharge_cut = false;
 	}
 
