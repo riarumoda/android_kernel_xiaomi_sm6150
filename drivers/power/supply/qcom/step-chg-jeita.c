@@ -27,11 +27,23 @@
 #define BATT_PROFILE_VOTER	"BATT_PROFILE_VOTER"
 #define OVERCHARGE_VOTER	"OVERCHARGE_VOTER"
 #define BYPASS_CHG_VOTER	"BYPASS_CHG_VOTER"
+#define FULL_CAPACITY_VOTER	"FULL_CAPACITY_VOTER"
 
 /* Keep the voltage guard above the pack's FFC float voltage */
 #define OVERCHARGE_FV_MARGIN_UV	50000
 #define OVERCHARGE_FV_HYST_UV	70000
 #define DEFAULT_MAX_FV_UV	4470000
+
+#define MAX_CAP_EVENT_STR	16
+#define DEF_ECO_RECHG_DIF	5
+#define DEF_RECHG_SOC_DIF	2
+
+enum full_cap_event {
+	FULL_CAP_EVENT_NONE = 0,
+	FULL_CAP_EVENT_HIGHSOC,
+	FULL_CAP_EVENT_SLEEP,
+	FULL_CAP_EVENT_OPTION,
+};
 
 int oplus_bypass_chg_enable;
 int oplus_bypass_threshold = 80;
@@ -40,6 +52,15 @@ int oplus_bypass_active;
 static int charge_limit = 100;
 module_param(charge_limit, int, 0644);
 static bool overcharge_cut;
+
+static int full_capacity;
+static unsigned int full_cap_event;
+static bool full_capacity_cut;
+static bool eu_eco_rechg;
+static bool eu_eco_rechg_state;
+static int old_recharge_soc = -EINVAL;
+static bool batt_sysfs_created;
+static struct power_supply *batt_sysfs_psy;
 
 #define is_between(left, right, value) \
 		(((left) >= (right) && (left) >= (value) \
@@ -1083,6 +1104,264 @@ static int handle_battery_insertion(struct step_chg_info *chip)
 	return rc;
 }
 
+static int conv_full_cap_event_value(const char *str)
+{
+	if (!str)
+		return FULL_CAP_EVENT_NONE;
+
+	if (!strncmp(str, "HIGHSOC", MAX_CAP_EVENT_STR))
+		return FULL_CAP_EVENT_HIGHSOC;
+	if (!strncmp(str, "SLEEP", MAX_CAP_EVENT_STR))
+		return FULL_CAP_EVENT_SLEEP;
+	if (!strncmp(str, "OPTION", MAX_CAP_EVENT_STR))
+		return FULL_CAP_EVENT_OPTION;
+
+	return FULL_CAP_EVENT_NONE;
+}
+
+static bool is_full_capacity(int cap)
+{
+	return cap > 0 && cap < 100;
+}
+
+static void qcom_full_capacity_notify(void)
+{
+	struct power_supply *batt_psy = power_supply_get_by_name("battery");
+
+	if (batt_psy) {
+		power_supply_changed(batt_psy);
+		power_supply_put(batt_psy);
+	}
+}
+
+static void qcom_full_capacity_vote(bool disable)
+{
+	struct votable *chg_disable_votable = find_votable("CHG_DISABLE");
+	struct votable *cp_disable_votable = find_votable("CP_DISABLE");
+
+	if (chg_disable_votable)
+		vote(chg_disable_votable, FULL_CAPACITY_VOTER, disable, 0);
+	if (cp_disable_votable)
+		vote(cp_disable_votable, FULL_CAPACITY_VOTER, disable, 0);
+}
+
+static void qcom_full_capacity_recover(void)
+{
+	WRITE_ONCE(full_capacity_cut, false);
+	qcom_full_capacity_vote(false);
+}
+
+bool qcom_step_chg_full_capacity_cut(void)
+{
+	return READ_ONCE(full_capacity_cut);
+}
+
+static void qcom_step_chg_schedule(struct step_chg_info *chip)
+{
+	__pm_stay_awake(chip->step_chg_ws);
+	schedule_delayed_work(&chip->status_change_work, 0);
+}
+
+static void qcom_set_eu_eco_rechg(bool enable)
+{
+	struct power_supply *batt_psy;
+	union power_supply_propval prop = {0, };
+
+	batt_psy = power_supply_get_by_name("battery");
+	if (!batt_psy)
+		return;
+
+	if (enable) {
+		if (old_recharge_soc < 0 &&
+		    power_supply_get_property(batt_psy,
+				POWER_SUPPLY_PROP_RECHARGE_SOC, &prop) == 0)
+			old_recharge_soc = prop.intval;
+		prop.intval = 100 - DEF_ECO_RECHG_DIF;
+	} else {
+		if (old_recharge_soc < 0)
+			goto out;
+		prop.intval = old_recharge_soc;
+	}
+
+	power_supply_set_property(batt_psy, POWER_SUPPLY_PROP_RECHARGE_SOC, &prop);
+out:
+	power_supply_put(batt_psy);
+}
+
+static void handle_full_capacity(struct step_chg_info *chip)
+{
+	union power_supply_propval prop = {0, };
+	int now_full_capacity = full_capacity;
+	int rechg_capacity = now_full_capacity - DEF_RECHG_SOC_DIF;
+	int soc, status;
+	bool changed = false;
+
+	if (!is_batt_available(chip) || !is_bms_available(chip))
+		return;
+
+	if (power_supply_get_property(chip->bms_psy,
+			POWER_SUPPLY_PROP_CAPACITY, &prop) < 0)
+		return;
+	soc = prop.intval;
+
+	prop.intval = 0;
+	if (power_supply_get_property(chip->batt_psy,
+			POWER_SUPPLY_PROP_STATUS, &prop) < 0)
+		status = POWER_SUPPLY_STATUS_UNKNOWN;
+	else
+		status = prop.intval;
+
+	if (full_cap_event == FULL_CAP_EVENT_HIGHSOC &&
+	    soc <= now_full_capacity) {
+		full_cap_event = FULL_CAP_EVENT_NONE;
+		qcom_full_capacity_vote(full_capacity_cut);
+	}
+
+	if (!is_full_capacity(now_full_capacity) ||
+	    status == POWER_SUPPLY_STATUS_DISCHARGING) {
+		if (full_capacity_cut) {
+			qcom_full_capacity_recover();
+			changed = true;
+		}
+		if (changed)
+			qcom_full_capacity_notify();
+		return;
+	}
+
+	if (full_capacity_cut) {
+		if (soc <= rechg_capacity ||
+		    status == POWER_SUPPLY_STATUS_CHARGING) {
+			qcom_full_capacity_recover();
+			changed = true;
+		}
+	} else if (soc >= now_full_capacity) {
+		WRITE_ONCE(full_capacity_cut, true);
+		qcom_full_capacity_vote(true);
+		changed = true;
+	}
+
+	if (changed)
+		qcom_full_capacity_notify();
+}
+
+static void handle_eu_eco_rechg(struct step_chg_info *chip)
+{
+	if (eu_eco_rechg == eu_eco_rechg_state)
+		return;
+
+	eu_eco_rechg = eu_eco_rechg_state;
+	qcom_full_capacity_notify();
+}
+
+static ssize_t batt_full_capacity_show(struct device *dev,
+		struct device_attribute *attr, char *buf)
+{
+	return scnprintf(buf, PAGE_SIZE, "%d\n", full_capacity);
+}
+
+static ssize_t batt_full_capacity_store(struct device *dev,
+		struct device_attribute *attr, const char *buf, size_t count)
+{
+	struct step_chg_info *chip = the_chip;
+	unsigned int cap_event = FULL_CAP_EVENT_NONE;
+	char cap_event_str[MAX_CAP_EVENT_STR] = { 0, };
+	int x = 0, n = 0;
+
+	if (sscanf(buf, "%10d%n", &x, &n) <= 0) {
+		pr_info("invalid full capacity arguments\n");
+		return -EINVAL;
+	}
+	if (x < 0 || x > 100) {
+		pr_info("full capacity out of range(%d)\n", x);
+		return count;
+	}
+	if (n > 0 && sscanf(buf + n, "%15s", cap_event_str) > 0)
+		cap_event = conv_full_cap_event_value(cap_event_str);
+
+	if (full_capacity != x || full_cap_event != cap_event) {
+		full_capacity = x;
+		full_cap_event = cap_event;
+		qcom_full_capacity_recover();
+		qcom_full_capacity_notify();
+		if (chip)
+			qcom_step_chg_schedule(chip);
+	}
+
+	pr_info("full capacity(%d, %s)\n", x, cap_event_str[0] ? cap_event_str : "NONE");
+	return count;
+}
+static DEVICE_ATTR(batt_full_capacity, 0664,
+		batt_full_capacity_show, batt_full_capacity_store);
+
+static ssize_t batt_soc_rechg_show(struct device *dev,
+		struct device_attribute *attr, char *buf)
+{
+	return scnprintf(buf, PAGE_SIZE, "%d\n", eu_eco_rechg ? 1 : 0);
+}
+
+static ssize_t batt_soc_rechg_store(struct device *dev,
+		struct device_attribute *attr, const char *buf, size_t count)
+{
+	struct step_chg_info *chip = the_chip;
+	int val;
+
+	if (sscanf(buf, "%10d", &val) != 1) {
+		pr_info("invalid soc rechg arguments\n");
+		return -EINVAL;
+	}
+
+	eu_eco_rechg_state = !!val;
+	qcom_set_eu_eco_rechg(eu_eco_rechg_state);
+	if (chip)
+		qcom_step_chg_schedule(chip);
+
+	pr_info("set eu eco rechg(%d)\n", eu_eco_rechg_state);
+	return count;
+}
+static DEVICE_ATTR(batt_soc_rechg, 0664,
+		batt_soc_rechg_show, batt_soc_rechg_store);
+
+int qcom_step_chg_batt_sysfs_create(struct power_supply *batt_psy)
+{
+	int rc;
+
+	if (!the_chip || IS_ERR_OR_NULL(batt_psy))
+		return -ENODEV;
+
+	if (batt_sysfs_created)
+		return 0;
+
+	rc = sysfs_create_file(&batt_psy->dev.kobj,
+			&dev_attr_batt_full_capacity.attr);
+	if (rc < 0)
+		return rc;
+
+	rc = sysfs_create_file(&batt_psy->dev.kobj,
+			&dev_attr_batt_soc_rechg.attr);
+	if (rc < 0) {
+		sysfs_remove_file(&batt_psy->dev.kobj,
+				&dev_attr_batt_full_capacity.attr);
+		return rc;
+	}
+
+	batt_sysfs_psy = batt_psy;
+	batt_sysfs_created = true;
+	return 0;
+}
+
+static void qcom_step_chg_batt_sysfs_remove(void)
+{
+	if (!batt_sysfs_created || IS_ERR_OR_NULL(batt_sysfs_psy))
+		return;
+
+	sysfs_remove_file(&batt_sysfs_psy->dev.kobj,
+			&dev_attr_batt_full_capacity.attr);
+	sysfs_remove_file(&batt_sysfs_psy->dev.kobj,
+			&dev_attr_batt_soc_rechg.attr);
+	batt_sysfs_psy = NULL;
+	batt_sysfs_created = false;
+}
+
 static void handle_overcharge_protect(struct step_chg_info *chip)
 {
 	struct votable *chg_disable_votable = find_votable("CHG_DISABLE");
@@ -1208,6 +1487,8 @@ static void status_change_work(struct work_struct *work)
 	}
 
 	handle_overcharge_protect(chip);
+	handle_full_capacity(chip);
+	handle_eu_eco_rechg(chip);
 
 	/* Remove stale votes on USB removal */
 	if (is_usb_available(chip)) {
@@ -1349,6 +1630,7 @@ void qcom_step_chg_deinit(void)
 
 	cancel_delayed_work_sync(&chip->status_change_work);
 	cancel_delayed_work_sync(&chip->get_config_work);
+	qcom_step_chg_batt_sysfs_remove();
 	power_supply_unreg_notifier(&chip->nb);
 	wakeup_source_unregister(chip->step_chg_ws);
 	the_chip = NULL;
