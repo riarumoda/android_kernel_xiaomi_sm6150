@@ -33,7 +33,6 @@
 #include "smb5-reg.h"
 #include "smb5-lib.h"
 #include "schgm-flash.h"
-#include "step-chg-jeita.h"
 
 static struct smb_params smb5_pmi632_params = {
 	.fcc			= {
@@ -2597,12 +2596,6 @@ static int smb5_init_batt_psy(struct smb5 *chip)
 	rc = qcom_batt_batt_sysfs_create(chg->batt_psy);
 	if (rc < 0) {
 		pr_err("Couldn't create battery charging sysfs rc=%d\n", rc);
-		rc = 0;
-	}
-
-	rc = qcom_step_chg_batt_sysfs_create(chg->batt_psy);
-	if (rc < 0) {
-		pr_err("Couldn't create battery full capacity sysfs rc=%d\n", rc);
 		rc = 0;
 	}
 
