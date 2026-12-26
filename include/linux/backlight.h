@@ -161,6 +161,19 @@ extern int backlight_unregister_notifier(struct notifier_block *nb);
 extern struct backlight_device *backlight_device_get_by_type(enum backlight_type type);
 extern int backlight_device_set_brightness(struct backlight_device *bd, unsigned long brightness);
 
+#ifdef CONFIG_BACKLIGHT_CLASS_DEVICE
+int backlight_sammy_compat_setup(struct backlight_device *bd);
+void backlight_sammy_compat_remove(struct backlight_device *bd);
+#else
+static inline int backlight_sammy_compat_setup(struct backlight_device *bd)
+{
+	return 0;
+}
+static inline void backlight_sammy_compat_remove(struct backlight_device *bd)
+{
+}
+#endif
+
 #define to_backlight_device(obj) container_of(obj, struct backlight_device, dev)
 
 static inline void * bl_get_data(struct backlight_device *bl_dev)

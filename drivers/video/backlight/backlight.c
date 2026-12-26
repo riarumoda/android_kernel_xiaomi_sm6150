@@ -250,6 +250,76 @@ static ssize_t actual_brightness_show(struct device *dev,
 }
 static DEVICE_ATTR_RO(actual_brightness);
 
+static int weakness_hbm_comp_val;
+static struct backlight_device *sammy_panel_bd;
+static bool sammy_panel_link;
+static bool sammy_panel_attr;
+
+static ssize_t weakness_hbm_comp_show(struct device *dev,
+		struct device_attribute *attr, char *buf)
+{
+	return scnprintf(buf, PAGE_SIZE, "%d\n", weakness_hbm_comp_val);
+}
+
+static ssize_t weakness_hbm_comp_store(struct device *dev,
+		struct device_attribute *attr, const char *buf, size_t count)
+{
+	int val;
+
+	if (sscanf(buf, "%d", &val) == 1)
+		weakness_hbm_comp_val = val;
+
+	return count;
+}
+static DEVICE_ATTR(weakness_hbm_comp, 0664,
+		weakness_hbm_comp_show, weakness_hbm_comp_store);
+
+int backlight_sammy_compat_setup(struct backlight_device *bd)
+{
+	int rc;
+
+	if (!bd || !bd->dev.class)
+		return -EINVAL;
+	if (sammy_panel_bd == bd)
+		return 0;
+	if (sammy_panel_bd)
+		return -EBUSY;
+
+	rc = device_create_file(&bd->dev, &dev_attr_weakness_hbm_comp);
+	if (rc)
+		return rc;
+	sammy_panel_attr = true;
+
+	rc = class_sysfs_create_link(bd->dev.class, &bd->dev, "panel");
+	if (rc) {
+		device_remove_file(&bd->dev, &dev_attr_weakness_hbm_comp);
+		sammy_panel_attr = false;
+		return rc;
+	}
+	sammy_panel_link = true;
+	sammy_panel_bd = bd;
+
+	return 0;
+}
+EXPORT_SYMBOL_GPL(backlight_sammy_compat_setup);
+
+void backlight_sammy_compat_remove(struct backlight_device *bd)
+{
+	if (!bd || sammy_panel_bd != bd)
+		return;
+
+	if (sammy_panel_link) {
+		class_sysfs_remove_link(bd->dev.class, "panel");
+		sammy_panel_link = false;
+	}
+	if (sammy_panel_attr) {
+		device_remove_file(&bd->dev, &dev_attr_weakness_hbm_comp);
+		sammy_panel_attr = false;
+	}
+	sammy_panel_bd = NULL;
+}
+EXPORT_SYMBOL_GPL(backlight_sammy_compat_remove);
+
 static struct class *backlight_class;
 
 #ifdef CONFIG_PM_SLEEP

@@ -367,4 +367,9 @@ int fts_ex_mode_recovery(struct fts_ts_data *ts_data);
 void fts_irq_disable(void);
 void fts_irq_enable(void);
 
+#ifdef FTS_XIAOMI_TOUCHFEATURE
+void fts_update_gamemode_data(struct fts_ts_data *ts_data);
+void fts_palm_sensor_sync(struct fts_ts_data *ts_data);
+#endif
+
 #endif /* __LINUX_FOCALTECH_CORE_H__ */

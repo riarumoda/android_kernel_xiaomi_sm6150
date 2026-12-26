@@ -491,6 +491,11 @@ static inline void class_remove_file(struct class *class,
 	return class_remove_file_ns(class, attr, NULL);
 }
 
+extern int __must_check class_sysfs_create_link(struct class *class,
+						struct device *target,
+						const char *name);
+extern void class_sysfs_remove_link(struct class *class, const char *name);
+
 /* Simple class attribute that is just a static string */
 struct class_attribute_string {
 	struct class_attribute attr;

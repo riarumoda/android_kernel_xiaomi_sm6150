@@ -26,6 +26,7 @@
 #include <linux/interrupt.h>
 #include "goodix_ts_core.h"
 #include "goodix_cfg_bin.h"
+#include "goodix_ts_sec_compat.h"
 
 #define TS_DRIVER_NAME					"gtx8"
 #define I2C_MAX_TRANSFER_SIZE			256
@@ -1783,7 +1784,8 @@ static int goodix_event_handler(struct goodix_ts_device *dev,
 		pre_read_len = IRQ_HEAD_LEN_NOR + BYTES_PER_COORD + 2;
 	}
 
-	if (core_data->palmsensor_on) {
+	if (core_data->palmsensor_on ||
+	    goodix_sec_compat_proximity_poll()) {
 		r = dev->hw_ops->read_trans(dev, dev->reg.proximity,
 						&temp_data, 1);
 		if (r < 0) {
@@ -1791,6 +1793,8 @@ static int goodix_event_handler(struct goodix_ts_device *dev,
 				r, temp_data);
 		} else {
 			core_data->palmsensor_val = (temp_data & GOODIX_LRAGETOUCH_EVENT);
+			goodix_sec_compat_update_proximity(
+				!!core_data->palmsensor_val);
 			if (core_data->palmsensor_val)
 				update_palm_sensor_value(1);
 			else

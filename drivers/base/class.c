@@ -106,6 +106,25 @@ void class_remove_file_ns(struct class *cls, const struct class_attribute *attr,
 		sysfs_remove_file_ns(&cls->p->subsys.kobj, &attr->attr, ns);
 }
 
+int class_sysfs_create_link(struct class *cls, struct device *target,
+			    const char *name)
+{
+	if (!cls || !cls->p || !target || !name)
+		return -EINVAL;
+
+	return sysfs_create_link(&cls->p->subsys.kobj, &target->kobj, name);
+}
+EXPORT_SYMBOL_GPL(class_sysfs_create_link);
+
+void class_sysfs_remove_link(struct class *cls, const char *name)
+{
+	if (!cls || !cls->p || !name)
+		return;
+
+	sysfs_remove_link(&cls->p->subsys.kobj, name);
+}
+EXPORT_SYMBOL_GPL(class_sysfs_remove_link);
+
 static struct class *class_get(struct class *cls)
 {
 	if (cls)

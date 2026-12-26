@@ -146,6 +146,7 @@ static int sde_backlight_setup(struct sde_connector *c_conn,
 	struct dsi_backlight_config *bl_config;
 	static int display_count;
 	char bl_node_name[BL_NODE_NAME_SIZE];
+	int rc;
 
 	if (!c_conn || !dev || !dev->dev) {
 		SDE_ERROR("invalid param\n");
@@ -171,6 +172,13 @@ static int sde_backlight_setup(struct sde_connector *c_conn,
 				    PTR_ERR(c_conn->bl_device));
 		c_conn->bl_device = NULL;
 		return -ENODEV;
+	}
+
+	if (display_count == 0) {
+		rc = backlight_sammy_compat_setup(c_conn->bl_device);
+		if (rc)
+			SDE_ERROR("Failed to setup sammy backlight compat rc=%d\n",
+				  rc);
 	}
 	display_count++;
 
@@ -1107,8 +1115,10 @@ void sde_connector_destroy(struct drm_connector *connector)
 	if (c_conn->blob_ext_hdr)
 		drm_property_blob_put(c_conn->blob_ext_hdr);
 
-	if (c_conn->bl_device)
+	if (c_conn->bl_device) {
+		backlight_sammy_compat_remove(c_conn->bl_device);
 		backlight_device_unregister(c_conn->bl_device);
+	}
 	drm_connector_unregister(connector);
 	mutex_destroy(&c_conn->lock);
 	sde_fence_deinit(c_conn->retire_fence);

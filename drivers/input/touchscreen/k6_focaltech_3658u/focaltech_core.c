@@ -50,6 +50,8 @@
 #include "focaltech_core.h"
 
 #include "../xiaomi/xiaomi_touch.h"
+#include "../sec_compat.h"
+#include "fts_sec_compat.h"
 
 /*****************************************************************************
 * Private constant and macro definitions using #define
@@ -80,6 +82,12 @@ static int fts_ts_resume(struct device *dev);
 static int fts_read_palm_data(void);
 static void fts_palm_mode_recovery(struct fts_ts_data *ts_data);
 static void fts_game_mode_recovery(struct fts_ts_data *ts_data);
+
+static bool fts_palm_sensor_active(struct fts_ts_data *ts_data)
+{
+	return ts_data && (ts_data->palm_sensor_switch ||
+			   fts_sec_compat_proximity_poll());
+}
 
 #endif /*  */
 int fts_check_cid(struct fts_ts_data *ts_data, u8 id_h)
@@ -680,7 +688,7 @@ static int fts_read_touchdata(struct fts_ts_data *ts_data, u8 * buf)
 		return ret;
 	}
 #ifdef FTS_XIAOMI_TOUCHFEATURE
-	if (ts_data->palm_sensor_switch)
+	if (fts_palm_sensor_active(ts_data))
 		fts_read_palm_data();
 #endif
 	event = (buf[FTS_TOUCH_E_NUM] >> 4) & 0x0F;
@@ -1723,7 +1731,43 @@ static void fts_update_mode_value(int mode, u8 addr)
 	}
 }
 
-static void fts_update_gamemode_data(struct fts_ts_data *ts_data)
+static void fts_sec_adjust_gamemode_cmd(struct fts_ts_data *ts_data, u8 *cmd)
+{
+	static const int sens_modes[3] = {
+		Touch_Follow_Performance,
+		Touch_Tap_Sensitivity,
+		Touch_Aim_Sensitivity,
+	};
+	bool glove_mode;
+	int low_sensitivity_mode;
+	int cap;
+	int idx;
+	int i;
+
+	sec_compat_get_modes(&glove_mode, &low_sensitivity_mode);
+	if (low_sensitivity_mode <= 0)
+		return;
+
+	cap = 4 - low_sensitivity_mode;
+	if (cap < 1)
+		cap = 1;
+	if (cap > 5)
+		cap = 5;
+
+	cmd[1] = 1;
+	for (i = 0; i < 3; i++) {
+		idx = xiaomi_touch_interfaces.touch_mode[sens_modes[i]][SET_CUR_VALUE];
+		if (idx < 1)
+			idx = 1;
+		if (idx > 5)
+			idx = 5;
+		if (idx > cap)
+			idx = cap;
+		cmd[3 + i] = (u8)(*(ts_data->pdata->touch_range_array + idx - 1));
+	}
+}
+
+void fts_update_gamemode_data(struct fts_ts_data *ts_data)
 {
 	int ret = 0;
 	int mode = 0;
@@ -1744,6 +1788,7 @@ static void fts_update_gamemode_data(struct fts_ts_data *ts_data)
 	pm_stay_awake(ts_data->dev);
 	mutex_lock(&ts_data->cmd_update_mutex);
 	fts_config_gamemode_cmd(ts_data, cmd, ts_data->is_expert_mode);
+	fts_sec_adjust_gamemode_cmd(ts_data, cmd);
 	ret = fts_write(cmd, sizeof(cmd));
 	if (ret < 0) {
 		FTS_ERROR("write game mode parameter failed\n");
@@ -1919,10 +1964,13 @@ static void fts_game_mode_recovery(struct fts_ts_data *ts_data)
 		FTS_ERROR("read palm data error\n");
 		return -EINVAL;
 	}
-	if (reg_value == 0x40)
+	if (reg_value == 0x40) {
+		fts_sec_compat_update_proximity(true);
 		update_palm_sensor_value(1);
-	else if (reg_value == 0x80)
+	} else if (reg_value == 0x80) {
+		fts_sec_compat_update_proximity(false);
 		update_palm_sensor_value(0);
+	}
 	if (reg_value == 0x40 || reg_value == 0x80)
 		FTS_INFO("update palm data:0x%02X", reg_value);
 	return 0;
@@ -1940,26 +1988,44 @@ static int fts_palm_sensor_cmd(int value)
 	return ret;
 }
 
+void fts_palm_sensor_sync(struct fts_ts_data *ts_data)
+{
+	int enable;
+	int ret;
+
+	if (!ts_data || ts_data->suspended)
+		return;
+
+	enable = fts_palm_sensor_active(ts_data) ? 1 : 0;
+	ret = fts_palm_sensor_cmd(enable);
+	if (ret < 0)
+		FTS_ERROR("set palm sensor cmd failed: %d\n", enable);
+}
+
 static int fts_palm_sensor_write(int value)
 {
 	int ret = 0;
+	int enable;
 	if (fts_data == NULL)
 		return -EINVAL;
 	fts_data->palm_sensor_switch = value;
 	if (fts_data->suspended)
 		return 0;
-	ret = fts_palm_sensor_cmd(value);
+	enable = fts_palm_sensor_active(fts_data) ? 1 : 0;
+	ret = fts_palm_sensor_cmd(enable);
 	if (ret < 0)
-		FTS_ERROR("set palm sensor cmd failed: %d\n", value);
+		FTS_ERROR("set palm sensor cmd failed: %d\n", enable);
 	return ret;
 }
 
 static void fts_palm_mode_recovery(struct fts_ts_data *ts_data)
 {
 	int ret = 0;
-	ret = fts_palm_sensor_cmd(ts_data->palm_sensor_switch);
+	int enable = fts_palm_sensor_active(ts_data) ? 1 : 0;
+
+	ret = fts_palm_sensor_cmd(enable);
 	if (ret < 0)
-		FTS_ERROR("set palm sensor cmd failed: %d\n", ts_data->palm_sensor_switch);
+		FTS_ERROR("set palm sensor cmd failed: %d\n", enable);
 }
 
 static char fts_panel_vendor_read(void)
@@ -2225,6 +2291,9 @@ static int fts_ts_probe_entry(struct fts_ts_data *ts_data)
 #ifdef FTS_XIAOMI_TOUCHFEATURE
 	fts_init_xiaomi_touchfeature(ts_data);
 #endif
+	ret = fts_sec_compat_init(ts_data);
+	if (ret)
+		FTS_ERROR("init samsung compat nodes fail: %d", ret);
 	FTS_FUNC_EXIT();
 	return 0;
 err_irq_req:
@@ -2258,6 +2327,7 @@ static int fts_ts_remove_entry(struct fts_ts_data *ts_data)
 {
 	FTS_FUNC_ENTER();
 	cancel_work_sync(&fts_data->resume_work);
+	fts_sec_compat_deinit(ts_data);
 	fts_point_report_check_exit(ts_data);
 	fts_release_apk_debug_channel(ts_data);
 	fts_remove_sysfs(ts_data);
@@ -2321,9 +2391,10 @@ static int fts_ts_suspend(struct device *dev)
 		return 0;
 	}
 #ifdef FTS_XIAOMI_TOUCHFEATURE
-	if (ts_data->palm_sensor_switch) {
-		FTS_INFO("palm sensor ON, switch to OFF");
+	if (ts_data->palm_sensor_switch)
 		update_palm_sensor_value(0);
+	if (fts_palm_sensor_active(ts_data)) {
+		FTS_INFO("palm/proximity polling ON, switch to OFF");
 		fts_palm_sensor_cmd(0);
 	}
 #endif
@@ -2377,14 +2448,15 @@ static int fts_ts_resume(struct device *dev)
 	}
 	fts_wait_tp_to_valid();
 	fts_ex_mode_recovery(ts_data);
+	fts_sec_compat_resume(ts_data);
 #if FTS_ESDCHECK_EN
 	fts_esdcheck_resume(ts_data);
 #endif
 
 #ifdef FTS_XIAOMI_TOUCHFEATURE
-	if (ts_data->palm_sensor_switch) {
+	if (fts_palm_sensor_active(ts_data)) {
 		fts_palm_sensor_cmd(1);
-		FTS_INFO("palm sensor OFF, switch to ON");
+		FTS_INFO("palm/proximity polling ON, switch to ON");
 	}
 #endif
 	if (ts_data->gesture_support && !ts_data->poweroff_on_sleep) {
@@ -2416,6 +2488,7 @@ static int fts_pm_resume(struct device *dev)
 	FTS_INFO("system resumes from pm_suspend");
 	ts_data->pm_suspend = false;
 	complete(&ts_data->pm_completion);
+	fts_sec_compat_resume(ts_data);
 	return 0;
 }
 

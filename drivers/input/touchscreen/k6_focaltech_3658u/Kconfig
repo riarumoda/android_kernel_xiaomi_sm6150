@@ -5,6 +5,7 @@
 config TOUCHSCREEN_FTS_K6
     bool "Focaltech Touchscreen"
     default n
+    select TOUCHSCREEN_SEC_COMPAT
     help
       Say Y here if you have Focaltech touch panel.
       If unsure, say N.

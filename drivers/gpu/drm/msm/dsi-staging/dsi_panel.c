@@ -28,6 +28,7 @@
 #include "dsi_ctrl_hw.h"
 #include "dsi_parser.h"
 #include "dsi_panel_mi.h"
+#include "dsi_panel_compat.h"
 
 #include <linux/fs.h>
 #include <linux/msm_drm_notify.h>
@@ -4937,6 +4938,13 @@ int dsi_panel_drv_init(struct dsi_panel *panel,
 		rc = 0;
 	}
 
+	rc = dsi_panel_sammy_compat_init();
+	if (rc) {
+		pr_err("[%s] failed to init sammy compat, rc=%d\n",
+		       panel->name, rc);
+		rc = 0;
+	}
+
 	goto exit;
 
 error_gpio_release:
@@ -4991,6 +4999,7 @@ int dsi_panel_drv_deinit(struct dsi_panel *panel)
 #endif
 
 	mutex_unlock(&panel->panel_lock);
+	dsi_panel_sammy_compat_deinit();
 	return rc;
 }
 

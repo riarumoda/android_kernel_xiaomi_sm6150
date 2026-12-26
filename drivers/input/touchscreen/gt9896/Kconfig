@@ -4,6 +4,7 @@
 config TOUCHSCREEN_GOODIX_GTX9896_I2C
 	bool "Goodix GTx8 touchscreen"
 	depends on I2C
+	select TOUCHSCREEN_SEC_COMPAT
 	help
 	  Say Y here if you have a Goodix GTX9896 touch controller
 	  to your system.

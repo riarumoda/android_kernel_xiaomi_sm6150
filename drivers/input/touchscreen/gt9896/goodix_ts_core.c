@@ -34,6 +34,7 @@
 #endif
 #include <linux/pm_wakeup.h>
 #include "goodix_ts_core.h"
+#include "goodix_ts_sec_compat.h"
 
 #if LINUX_VERSION_CODE > KERNEL_VERSION(2, 6, 38)
 #include <linux/input/mt.h>
@@ -2255,6 +2256,9 @@ static int goodix_ts_resume(struct goodix_ts_core *core_data)
 	 */
 	ts_info("try notify resume");
 	goodix_ts_blocking_notify(NOTIFY_RESUME, NULL);
+	if (core_data->touch_feature_wq)
+		queue_work(core_data->touch_feature_wq,
+			   &core_data->cmd_update_work);
 out:
 	goodix_ts_irq_enable(core_data, true);
 	mutex_unlock(&core_data->work_stat);
@@ -2868,6 +2872,7 @@ static void gtp_set_cur_value_work(struct work_struct *work)
 
 	u8 temp_value = 0;
 	unsigned int check_sum = 0;
+	bool sec_game_active = false;
 	int ret = 0;
 	int i = 0;
 
@@ -2935,7 +2940,10 @@ static void gtp_set_cur_value_work(struct work_struct *work)
 		}
 	}
 	/*ts_info("write value:0x%x", goodix_game_value);*/
-	if (goodix_core_data->gamemode_on)
+	sec_game_active = goodix_sec_compat_apply_game_params(
+					&goodix_game_param[0],
+					&goodix_game_param[1]);
+	if (goodix_core_data->gamemode_on || sec_game_active)
 		state_data[0] = GTP_GAME_CMD_ENTER;
 	else
 		state_data[0] = GTP_GAME_CMD_EXIT;
@@ -3486,6 +3494,12 @@ static int goodix_ts_probe(struct platform_device *pdev)
 	gtp_init_touchmode_data();
 #endif
 
+	r = goodix_sec_compat_init(core_data);
+	if (r) {
+		ts_err("Failed to create samsung compat nodes");
+		goto out;
+	}
+
 #ifdef CONFIG_FACTORY_BUILD
 	ts_info("init fod status in FAC.");
 	core_data->fod_status = 1;
@@ -3516,6 +3530,7 @@ out:
 			msm_drm_unregister_client(&core_data->msm_drm_notifier);
 		atomic_set(&core_data->initialized, 0);
 		goodix_modules.core_data = core_data;
+		goodix_sec_compat_deinit(core_data);
 	} else {
 		atomic_set(&core_data->initialized, 1);
 		goodix_modules.core_data = core_data;
@@ -3560,6 +3575,7 @@ static int goodix_ts_remove(struct platform_device *pdev)
 	goodix_ts_sysfs_exit(core_data);
 	goodix_ts_proc_exit(core_data);
 	goodix_ts_wq_exit(core_data);
+	goodix_sec_compat_deinit(core_data);
 	/* can't free the memory for tools or gesture module */
 	/* kfree(core_data); */
 	return 0;

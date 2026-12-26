@@ -35,10 +35,14 @@
 #include <linux/of_irq.h>
 #include <linux/of_platform.h>
 #include <linux/platform_device.h>
+#include <linux/us_prox.h>
 
 #define US_PROX_IIO_NAME		"distance"
 
+static DEFINE_SPINLOCK(us_prox_state_lock);
 static struct us_prox_data *g_us_prox;
+static bool us_prox_state_valid;
+static int us_prox_latest_state;
 
 struct us_prox_data {
 	struct platform_device	*pdev;
@@ -131,6 +135,8 @@ int us_afe_callback(int data)
 	int ret;
 	struct us_prox_el_data el_data;
 	struct timespec ts;
+	unsigned long flags;
+	struct us_prox_data *us_prox;
 
 	get_monotonic_boottime(&ts);
 	el_data.timestamp = timespec_to_ns(&ts);
@@ -141,16 +147,42 @@ int us_afe_callback(int data)
 	else
 		el_data.data1 = 5;
 
-	if (g_us_prox) {
-		ret = iio_push_to_buffers(g_us_prox->prox_idev, (unsigned char *)&el_data);
+	spin_lock_irqsave(&us_prox_state_lock, flags);
+	us_prox_state_valid = true;
+	us_prox_latest_state = !!data;
+	us_prox = g_us_prox;
+	if (us_prox && us_prox->prox_idev) {
+		ret = iio_push_to_buffers(us_prox->prox_idev,
+					  (unsigned char *)&el_data);
 		if (ret < 0)
-			pr_err("%s: failed to push us prox data to buffer, err=%d\n", __func__, ret);
+			pr_err("%s: failed to push us prox data to buffer, err=%d\n",
+			       __func__, ret);
 	}
+	spin_unlock_irqrestore(&us_prox_state_lock, flags);
 
 	return 0;
 }
 
 EXPORT_SYMBOL(us_afe_callback);
+
+int us_prox_get_latest_proximity(int *near)
+{
+	unsigned long flags;
+	int ret = -ENODATA;
+
+	if (!near)
+		return -EINVAL;
+
+	spin_lock_irqsave(&us_prox_state_lock, flags);
+	if (us_prox_state_valid) {
+		*near = us_prox_latest_state;
+		ret = 0;
+	}
+	spin_unlock_irqrestore(&us_prox_state_lock, flags);
+
+	return ret;
+}
+EXPORT_SYMBOL_GPL(us_prox_get_latest_proximity);
 
 static ssize_t us_show_dump_output(struct device *dev,
 				struct device_attribute *attr, char *buf)
@@ -244,11 +276,18 @@ free_iio_p:
 
 static int us_proximity_teardown(struct us_prox_data *data)
 {
+	if (!data->prox_idev)
+		return 0;
+
 	iio_device_unregister(data->prox_idev);
-	iio_trigger_unregister(data->prox_idev->trig);
-	iio_trigger_free(data->prox_idev->trig);
+	if (data->prox_idev->trig) {
+		iio_trigger_unregister(data->prox_idev->trig);
+		iio_trigger_free(data->prox_idev->trig);
+		data->prox_idev->trig = NULL;
+	}
 	iio_triggered_buffer_cleanup(data->prox_idev);
 	iio_device_free(data->prox_idev);
+	data->prox_idev = NULL;
 
 	return 0;
 }
@@ -256,6 +295,7 @@ static int us_proximity_teardown(struct us_prox_data *data)
 static int us_prox_probe(struct platform_device *pdev)
 {
 	int ret = 0;
+	unsigned long flags;
 	struct us_prox_data *us_prox;
 
 	pr_info("%s: start\n", __func__);
@@ -267,12 +307,22 @@ static int us_prox_probe(struct platform_device *pdev)
 	us_prox->pdev = pdev;
 	dev_set_drvdata(&pdev->dev, us_prox);
 
-	g_us_prox = us_prox;
-
 	mutex_init(&us_prox->mutex);
+
+	spin_lock_irqsave(&us_prox_state_lock, flags);
+	g_us_prox = us_prox;
+	us_prox_state_valid = false;
+	spin_unlock_irqrestore(&us_prox_state_lock, flags);
+
 	ret = us_proximity_iio_setup(us_prox);
 	if (ret < 0) {
 		pr_err("%s: iio setup failed ret = %d\n", __func__, ret);
+		spin_lock_irqsave(&us_prox_state_lock, flags);
+		if (g_us_prox == us_prox)
+			g_us_prox = NULL;
+		spin_unlock_irqrestore(&us_prox_state_lock, flags);
+		dev_set_drvdata(&pdev->dev, NULL);
+		kfree(us_prox);
 		return ret;
 	}
 
@@ -286,12 +336,19 @@ static int us_prox_probe(struct platform_device *pdev)
 static int us_prox_remove(struct platform_device *pdev)
 {
 	struct us_prox_data *us_prox;
+	unsigned long flags;
 
 	unregister_hw_component_info("ultrasound");
 
 	us_prox = dev_get_drvdata(&pdev->dev);
 
 	dev_set_drvdata(&pdev->dev, NULL);
+
+	spin_lock_irqsave(&us_prox_state_lock, flags);
+	if (g_us_prox == us_prox)
+		g_us_prox = NULL;
+	us_prox_state_valid = false;
+	spin_unlock_irqrestore(&us_prox_state_lock, flags);
 
 	if (us_prox) {
 		us_proximity_teardown(us_prox);
